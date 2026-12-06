@@ -95,7 +95,7 @@ flowchart TD
   - **`synth`**: Synthetic control method with convex quadratic programming and in-space placebo permutations.
   - **`eventstudy`**: Dynamic lead/lag event studies with automatic reference-period omission and pre-trend Wald tests.
   - **`psmatch`**: Propensity score matching with distance caliper thresholds and covariate balance tables.
-- **Decentralized Community Package Hub (`pkg`)**: Install and share community-authored Python routines with one command (`pkg install <name_or_url>` / `ssc install <name>`).
+- **Community Package Hub (`pkg`)** installs Python plugins from a local file or HTTPS URL. Review the installed code and enable the commands you want to use.
 - **Academic Chart Studio**: One-click publication figures formatted to the standards of the *American Economic Review*, *Nature*, and *The Economist*.
 - **Direct Table Exporters**: Export formatted regression tables to LaTeX (`booktabs`), Microsoft Word (`.docx`), HTML, and Excel (`putexcel`).
 
@@ -178,9 +178,8 @@ putexcel A1 = ("Analysis Results") B2 = matrix(e(b))
 
 ### Community Packages & Authoring Plugins
 ```text
-pkg search winsorize                                // Search community catalog
-pkg install winsorize                               // Install & hot-load package
 plugin new mycommand                                // Scaffold template in user plugins directory
+pkg list                                            // Show installed plugins and activation status
 ```
 
 ---

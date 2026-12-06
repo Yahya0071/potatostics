@@ -12,6 +12,7 @@ Implements:
 7. lincom: Linear Combinations of Estimators with Delta Method Variance and CIs.
 """
 
+from engine.formatter import display_number
 import re
 import ast
 import numpy as np
@@ -186,7 +187,7 @@ def compute_reghdfe(df, depvar, indepvars, absorb_vars, vce='ols', cluster_var=N
 
     se_kept = np.sqrt(np.maximum(0, np.diag(vcov_kept)))
     t_kept = np.where(se_kept > 0, beta_kept / se_kept, 0.0)
-    p_kept = 2.0 * (1.0 - stats.t.cdf(np.abs(t_kept), df_r))
+    p_kept = 2.0 * (stats.t.sf(np.abs(t_kept), df_r))
 
     t_crit = stats.t.ppf(0.975, df_r)
     ci_lower_kept = beta_kept - t_crit * se_kept
@@ -195,7 +196,7 @@ def compute_reghdfe(df, depvar, indepvars, absorb_vars, vce='ols', cluster_var=N
     # F-statistic for the kept regressors
     try:
         f_stat = float((beta_kept.T @ np.linalg.inv(vcov_kept) @ beta_kept) / k_kept)
-        prob_f = float(1.0 - stats.f.cdf(f_stat, k_kept, df_r))
+        prob_f = float(stats.f.sf(f_stat, k_kept, df_r))
     except Exception:
         f_stat = 0.0
         prob_f = 1.0
@@ -431,13 +432,13 @@ def compute_probit(df, depvar, indepvars, vce='mle', cluster_var=None, max_iter=
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     z_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+    p_val = 2.0 * (stats.norm.sf(np.abs(z_stat)))
     z_crit = stats.norm.ppf(0.975)
     ci_lower = beta - z_crit * se
     ci_upper = beta + z_crit * se
 
     lr_chi2 = max(0.0, 2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, k))
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, k))
     pseudo_r2 = max(0.0, 1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
 
     coef_table = []
@@ -628,13 +629,13 @@ def compute_poisson(df, depvar, indepvars, irr=False, vce='mle', cluster_var=Non
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     z_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+    p_val = 2.0 * (stats.norm.sf(np.abs(z_stat)))
     z_crit = stats.norm.ppf(0.975)
     ci_lower = beta - z_crit * se
     ci_upper = beta + z_crit * se
 
     lr_chi2 = max(0.0, 2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, k))
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, k))
     pseudo_r2 = max(0.0, 1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
 
     coef_table = []
@@ -832,7 +833,7 @@ def compute_tobit(df, depvar, indepvars, ll=None, ul=None, vce='mle'):
 
     se_beta = np.sqrt(np.maximum(0, np.diag(vcov_beta)))
     t_stat = np.where(se_beta > 0, beta_hat / se_beta, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(t_stat)))
+    p_val = 2.0 * (stats.norm.sf(np.abs(t_stat)))
     z_crit = stats.norm.ppf(0.975)
     ci_lower = beta_hat - z_crit * se_beta
     ci_upper = beta_hat + z_crit * se_beta
@@ -984,7 +985,7 @@ def compute_qreg(df, depvar, indepvars, quantile=0.5, vce='iid', reps=200):
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     df_r = max(1, n - p)
     t_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), df_r))
+    p_val = 2.0 * (stats.t.sf(np.abs(t_stat), df_r))
     t_crit = stats.t.ppf(0.975, df_r)
     ci_lower = beta - t_crit * se
     ci_upper = beta + t_crit * se
@@ -1154,7 +1155,7 @@ def compute_margins(model_result, df, dydx_vars=None):
             raise ValueError(f"margins not supported for model type: {mtype}")
 
         z_val = ame / se_ame if se_ame > 0 else 0.0
-        p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_val)))
+        p_val = 2.0 * (stats.norm.sf(np.abs(z_val)))
         z_crit = stats.norm.ppf(0.975)
 
         margins_table.append({
@@ -1236,7 +1237,7 @@ def compute_lincom(model_result, expr_str):
     se_estimate = float(np.sqrt(max(0.0, var_estimate)))
 
     t_val = estimate / se_estimate if se_estimate > 0 else 0.0
-    p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_val), df_r))
+    p_val = 2.0 * (stats.t.sf(np.abs(t_val), df_r))
     t_crit = stats.t.ppf(0.975, df_r)
 
     return {
@@ -1414,7 +1415,7 @@ def compute_ologit(df, depvar, indepvars, odds_ratio=False, vce='mle', cluster_v
             inference_error = f"Hessian inversion failed: {e}"
 
     lr_chi2 = max(0.0, 2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, k))
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, k))
     pseudo_r2 = max(0.0, 1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
 
     coef_table = []
@@ -1429,7 +1430,7 @@ def compute_ologit(df, depvar, indepvars, odds_ratio=False, vce='mle', cluster_v
             ci_u = np.nan
         else:
             z_val = b_val / se_val
-            p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_val)))
+            p_val = 2.0 * (stats.norm.sf(np.abs(z_val)))
             ci_l = float(b_val - z_crit * se_val)
             ci_u = float(b_val + z_crit * se_val)
 
@@ -1646,7 +1647,7 @@ def compute_nbreg(df, depvar, indepvars, irr=False, vce='mle', cluster_var=None,
     se_alpha = alpha_opt * se_gamma # Delta method
 
     z_stat = np.where(se_beta > 0, beta_opt / se_beta, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+    p_val = 2.0 * (stats.norm.sf(np.abs(z_stat)))
     z_crit = stats.norm.ppf(0.975)
 
     coef_table = []
@@ -1719,10 +1720,10 @@ def compute_nbreg(df, depvar, indepvars, irr=False, vce='mle', cluster_var=None,
     # LR test of alpha=0: H0: Poisson model vs H1: Negative Binomial
     # Test statistic chibar2(01) = 2 * (ll_nb - ll_poisson)
     chi2_alpha = max(0.0, 2.0 * (ll - ll_poisson))
-    p_alpha = float(0.5 * (1.0 - stats.chi2.cdf(chi2_alpha, 1)))
+    p_alpha = float(0.5 * (stats.chi2.sf(chi2_alpha, 1)))
 
     lr_chi2 = max(0.0, 2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, k))
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, k))
     pseudo_r2 = max(0.0, 1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
 
     return {
@@ -1916,7 +1917,7 @@ def compute_mlogit(df, depvar, indepvars, baseoutcome=None, rrr=False, vce='mle'
             b_val = float(params_opt[param_idx])
             s_val = float(se_all[param_idx])
             z_val = float(b_val / s_val) if s_val > 0 else 0.0
-            p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_val))))
+            p_val = float(2.0 * (stats.norm.sf(np.abs(z_val))))
             ci_l = b_val - z_crit * s_val
             ci_u = b_val + z_crit * s_val
 
@@ -1965,7 +1966,7 @@ def compute_mlogit(df, depvar, indepvars, baseoutcome=None, rrr=False, vce='mle'
 
     df_m = num_eqs * k
     lr_chi2 = max(0.0, 2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, df_m)) if df_m > 0 else 1.0
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, df_m)) if df_m > 0 else 1.0
     pseudo_r2 = max(0.0, 1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
 
     return {
@@ -2075,7 +2076,7 @@ def compute_cnsreg(df, depvar, indepvars, constraints_specs):
             })
         else:
             t_val = b_val / s_val if s_val > 0 else 0.0
-            p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_val), df_r))
+            p_val = 2.0 * (stats.t.sf(np.abs(t_val), df_r))
             ci_l = b_val - t_crit * s_val
             ci_u = b_val + t_crit * s_val
             coef_table.append({
@@ -2207,7 +2208,7 @@ def compute_sureg(df, equations):
             b_val = float(beta_sur[idx])
             s_val = float(se_sur[idx])
             z_val = float(b_val / s_val) if s_val > 0 else 0.0
-            p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_val))))
+            p_val = float(2.0 * (stats.norm.sf(np.abs(z_val))))
             ci_l = b_val - z_crit * s_val
             ci_u = b_val + z_crit * s_val
 
@@ -2235,7 +2236,7 @@ def compute_sureg(df, equations):
             sub_b = b_eq[:k_slopes]
             sub_V = vcov_sur[offsets[eq_idx]:offsets[eq_idx] + k_slopes, offsets[eq_idx]:offsets[eq_idx] + k_slopes]
             chi2_eq = float(sub_b.T @ np.linalg.pinv(sub_V) @ sub_b)
-            p_eq = float(1.0 - stats.chi2.cdf(chi2_eq, k_slopes))
+            p_eq = float(stats.chi2.sf(chi2_eq, k_slopes))
         else:
             chi2_eq = 0.0
             p_eq = 1.0
@@ -2344,7 +2345,7 @@ def compute_nlcom(model_estimates, expr_str):
     var_g = float(grad.T @ vcov[:p_len, :p_len] @ grad)
     se_g = float(np.sqrt(max(0.0, var_g)))
     z_stat = float(g_val / se_g) if se_g > 0 else 0.0
-    p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat))))
+    p_val = float(2.0 * (stats.norm.sf(np.abs(z_stat))))
     z_crit = 1.959963984540054
 
     return {
@@ -2374,7 +2375,7 @@ def compute_testnl(model_estimates, expr_eq_str):
     diff = nl_res['estimate'] - r0
     var_g = nl_res['se'] ** 2
     chi2_val = float((diff ** 2) / var_g) if var_g > 0 else 0.0
-    p_val = float(1.0 - stats.chi2.cdf(chi2_val, 1))
+    p_val = float(stats.chi2.sf(chi2_val, 1))
 
     return {
         'hypothesis': expr_eq_str,
@@ -2641,13 +2642,13 @@ def format_sts_list(r):
     for row in r['table']:
         t_val = row['time']
         t_str = f"{int(t_val):6d}" if t_val == int(t_val) else f"{t_val:6.2f}"
-        beg_str = f"{row['beg_total']:6d}"
-        fail_str = f"{row['fail']:6d}"
-        lost_str = f"{row['net_lost']:10d}"
-        surv_str = f"{row['survivor']:12.4f}"
-        se_str = f"{row['std_err']:10.4f}" if not np.isnan(row['std_err']) else "         ."
-        cil_str = f"{row['ci_lower']:10.4f}" if not np.isnan(row['ci_lower']) else "         ."
-        ciu_str = f"{row['ci_upper']:10.4f}" if not np.isnan(row['ci_upper']) else "         ."
+        beg_str = f"{row['beg_total']:6,d}"
+        fail_str = f"{row['fail']:6,d}"
+        lost_str = f"{row['net_lost']:10,d}"
+        surv_str = display_number(row['survivor'], '12.4f')
+        se_str = display_number(row['std_err'], '10.4f') if not np.isnan(row['std_err']) else "         ."
+        cil_str = display_number(row['ci_lower'], '10.4f') if not np.isnan(row['ci_lower']) else "         ."
+        ciu_str = display_number(row['ci_upper'], '10.4f') if not np.isnan(row['ci_upper']) else "         ."
         lines.append(f"{t_str} {beg_str} {fail_str} {lost_str} {surv_str} {se_str}  {cil_str} {ciu_str}")
     lines.append("-" * 70)
     return "\n".join(lines)

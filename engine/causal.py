@@ -133,7 +133,7 @@ def compute_psmatch(df, treatvar, covariates, depvar, caliper=None):
     att = float(np.mean(diffs))
     se_att = float(np.std(diffs, ddof=1) / np.sqrt(len(diffs))) if len(diffs) > 1 else 0.0
     t_stat = float(att / se_att) if se_att > 0 else 0.0
-    p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(t_stat))))
+    p_val = float(2.0 * (stats.norm.sf(np.abs(t_stat))))
     mean_treated = float(np.mean(matched_treated_y))
     mean_control = float(np.mean(matched_ctrl_y))
 

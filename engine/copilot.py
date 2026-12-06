@@ -5,6 +5,8 @@ and generates plain-language econometric interpretations.
 """
 
 import re
+from engine.formatter import display_number, display_pvalue
+
 
 def _match_any(patterns, text):
     for p in patterns:
@@ -80,14 +82,14 @@ class CopilotAssistant:
         interpretation = [
             "[Command assistant (rule-based) Copilot Automated Interpretation]",
             f"- Model: Regressed {depvar} on {', '.join(indeps)}.",
-            f"- Goodness of Fit: The model explains {m['r2']*100:.1f}% of the variation in {depvar} (R2 = {m['r2']:.4f}, F = {m['f_stat']:.2f}, p = {m['prob_f']:.4f})."
+            f"- Goodness of Fit: The model explains {m['r2']*100:.1f}% of the variation in {depvar} (R2 = {display_number(m['r2'])}, F = {display_number(m['f_stat'], '.2f')}, {display_pvalue(m['prob_f'])})."
         ]
         for row in m['coefs']:
             if row['name'] != '_cons':
                 sig = "statistically significant" if row['p'] < 0.05 else "not statistically significant"
                 assoc = "is associated with an average increase in" if row['coef'] > 0 else "is associated with an average decrease in"
                 interpretation.append(
-                    f"- {row['name']}: A 1-unit increase {assoc} {depvar} of {abs(row['coef']):.2f} ({sig}, p = {row['p']:.4f})."
+                    f"- {row['name']}: A 1-unit increase {assoc} {depvar} of {display_number(abs(row['coef']), '.2f')} ({sig}, {display_pvalue(row['p'])})."
                 )
                 
         return res_text + "\n\n" + "\n".join(interpretation)
@@ -108,7 +110,7 @@ class CopilotAssistant:
         interpretation = [
             "[Command assistant (rule-based) Automated Interpretation]",
             f"- Fitted logistic regression on binary outcome '{vars_found[0]}'.",
-            f"- Pseudo R2 = {m['pseudo_r2']:.4f}, LR chi2 = {m['lr_chi2']:.2f} (p = {m['prob_chi2']:.4f})."
+            f"- Pseudo R2 = {display_number(m['pseudo_r2'])}, LR chi2 = {display_number(m['lr_chi2'], '.2f')} ({display_pvalue(m['prob_chi2'])})."
         ]
         return res_text + "\n\n" + "\n".join(interpretation)
 

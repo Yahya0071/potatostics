@@ -10,9 +10,51 @@ Supports:
 7. CSV export.
 """
 
+import csv
+import math
 import os
+from numbers import Real
+
+from engine.formatter import display_number
 import numpy as np
 import pandas as pd
+
+
+
+def excel_result_format(value):
+    """Excel display mask for a numeric result. The cell retains its numeric value."""
+    magnitude = abs(value)
+    if magnitude >= 1_000_000 or isinstance(value, (int, np.integer)):
+        return "#,##0"
+    if 0 < magnitude < 0.0001:
+        return "0.0000E+00"
+    return "#,##0.0000"
+
+
+def _write_table_rows(filepath, rows):
+    if os.path.splitext(filepath)[1].lower() == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.utils import get_column_letter
+
+        book = Workbook()
+        sheet = book.active
+        for row_index, row in enumerate(rows, 1):
+            for col_index, value in enumerate(row, 1):
+                if pd.isna(value) or (isinstance(value, Real) and not math.isfinite(value)):
+                    value = None
+                cell = sheet.cell(row=row_index, column=col_index, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                elif isinstance(value, Real):
+                    cell.number_format = excel_result_format(value)
+                column = sheet.column_dimensions[get_column_letter(col_index)]
+                width = len(value) if isinstance(value, str) else len(display_number(value)) if isinstance(value, Real) else 0
+                column.width = max(column.width, width + 2)
+        book.save(filepath)
+        book.close()
+    else:
+        with open(filepath, "w", encoding="utf-8", newline="") as output:
+            csv.writer(output).writerows([None if pd.isna(value) else value for value in row] for row in rows)
 
 
 class ModelTableExporter:
@@ -57,8 +99,8 @@ class ModelTableExporter:
                     p = row.get('p', 1.0)
                     se = row.get('se', 0.0)
                     stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    coef_strs.append(f"{b:10.4f}{stars:<3}")
-                    se_strs.append(f"({se:10.4f})   ")
+                    coef_strs.append(f"{display_number(b, '10.4f')}{stars:<3}")
+                    se_strs.append(f"({display_number(se, '10.4f')})   ")
                 else:
                     coef_strs.append(f"{'':^{col_w}}")
                     se_strs.append(f"{'':^{col_w}}")
@@ -74,7 +116,7 @@ class ModelTableExporter:
         r2_strs = []
         for m in self.models.values():
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r2_strs.append(f"{r2_val:^{col_w}.4f}")
+            r2_strs.append(f"{display_number(r2_val):^{col_w}}")
         lines.append(f"{'R-squared':<14} | " + " ".join(r2_strs))
 
         lines.append("-" * 15 + "+" + "-" * (col_w * len(self.models) + len(self.models)))
@@ -115,8 +157,8 @@ class ModelTableExporter:
                     p = row.get('p', 1.0)
                     se = row.get('se', 0.0)
                     stars = "^{***}" if p < 0.01 else ("^{**}" if p < 0.05 else ("^{*}" if p < 0.10 else ""))
-                    c_line.append(f"{b:.4f}{stars}")
-                    s_line.append(f"({se:.4f})")
+                    c_line.append(f"{display_number(b)}{stars}")
+                    s_line.append(f"({display_number(se)})")
                 else:
                     c_line.append(" ")
                     s_line.append(" ")
@@ -129,7 +171,7 @@ class ModelTableExporter:
         r2_vals = []
         for m in self.models.values():
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r2_vals.append(f"{r2_val:.4f}")
+            r2_vals.append(f"{display_number(r2_val)}")
         lines.append("R-squared & " + " & ".join(r2_vals) + " \\\\")
 
         lines.append("\\bottomrule")
@@ -169,8 +211,8 @@ class ModelTableExporter:
                     p = row.get('p', 1.0)
                     se = row.get('se', 0.0)
                     stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    c_row.append(f"<td>{b:.4f}{stars}</td>")
-                    s_row.append(f"<td>({se:.4f})</td>")
+                    c_row.append(f"<td>{display_number(b)}{stars}</td>")
+                    s_row.append(f"<td>({display_number(se)})</td>")
                 else:
                     c_row.append("<td></td>")
                     s_row.append("<td></td>")
@@ -178,7 +220,7 @@ class ModelTableExporter:
             lines.append("<tr class='se-row'>" + "".join(s_row) + "</tr>")
 
         lines.append("<tr class='mid-sep'><td>Observations</td>" + "".join(f"<td>{m.get('n', 0):,}</td>" for m in self.models.values()) + "</tr>")
-        r2_vals = [f"<td>{m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0))):.4f}</td>" for m in self.models.values()]
+        r2_vals = [f"<td>{display_number(m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0))))}</td>" for m in self.models.values()]
         lines.append("<tr><td>R-squared</td>" + "".join(r2_vals) + "</tr>")
         lines.append("</tbody>")
         lines.append(f"<tfoot><tr><td colspan='{len(self.models)+1}' style='text-align:left; font-size:12px; color:#666;'>* p&lt;0.10, ** p&lt;0.05, *** p&lt;0.01; standard errors in parentheses</td></tr></tfoot>")
@@ -224,8 +266,8 @@ class ModelTableExporter:
                     p = r.get('p', 1.0)
                     se = r.get('se', 0.0)
                     stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    row_c[i].text = f"{b:.4f}{stars}"
-                    row_s[i].text = f"({se:.4f})"
+                    row_c[i].text = f"{display_number(b)}{stars}"
+                    row_s[i].text = f"({display_number(se)})"
                 else:
                     row_c[i].text = ""
                     row_s[i].text = ""
@@ -240,7 +282,7 @@ class ModelTableExporter:
         row_r2[0].text = "R-squared"
         for i, m in enumerate(self.models.values(), 1):
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            row_r2[i].text = f"{r2_val:.4f}"
+            row_r2[i].text = f"{display_number(r2_val)}"
 
         p_note = doc.add_paragraph("* p<0.10, ** p<0.05, *** p<0.01. Standard errors in parentheses.")
         p_note.runs[0].font.size = Pt(9)
@@ -249,43 +291,24 @@ class ModelTableExporter:
         doc.save(filepath)
         return f"(Word table exported to {filepath})"
 
+    def _numeric_rows(self):
+        yield ["Variable", *self.models]
+        model_coefs = [{r["name"]: r for r in model.get("coefs", [])} for model in self.models.values()]
+        for name in self._get_unique_vars():
+            results = [coefs.get(name, coefs.get("Intercept") if name == "_cons" else None) for coefs in model_coefs]
+            yield [name, *(r["coef"] if r else None for r in results)]
+            yield ["Std. err.", *(r.get("se") if r else None for r in results)]
+            yield ["p-value", *(r.get("p") if r else None for r in results)]
+        yield ["Observations", *(m.get("n") for m in self.models.values())]
+        yield ["R-squared", *(m.get("r2", m.get("pseudo_r2", m.get("r2_within"))) for m in self.models.values())]
+
     def to_csv(self, filepath):
-        """Exports clean formatted CSV comparison table."""
-        all_vars = self._get_unique_vars()
-        rows = []
-
-        header = ["Variable"] + list(self.models.keys())
-        rows.append(header)
-
-        for v in all_vars:
-            r_c = [v]
-            r_s = [""]
-            for m in self.models.values():
-                coef_dict = {r['name']: r for r in m.get('coefs', [])}
-                if v in coef_dict:
-                    row = coef_dict[v]
-                    b = row['coef']
-                    p = row.get('p', 1.0)
-                    se = row.get('se', 0.0)
-                    stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    r_c.append(f"{b:.4f}{stars}")
-                    r_s.append(f"({se:.4f})")
-                else:
-                    r_c.append("")
-                    r_s.append("")
-            rows.append(r_c)
-            rows.append(r_s)
-
-        row_n = ["Observations"] + [f"{m.get('n', 0):,}" for m in self.models.values()]
-        rows.append(row_n)
-
-        r2_vals = [f"{m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0))):.4f}" for m in self.models.values()]
-        row_r2 = ["R-squared"] + r2_vals
-        rows.append(row_r2)
-
-        df_out = pd.DataFrame(rows[1:], columns=rows[0])
-        df_out.to_csv(filepath, index=False)
+        _write_table_rows(filepath, self._numeric_rows())
         return f"(CSV table exported to {filepath})"
+
+    def to_xlsx(self, filepath):
+        _write_table_rows(filepath, self._numeric_rows())
+        return f"(Excel table exported to {filepath})"
 
     def export(self, filepath):
         """Exports the table to a file based on file extension (.tex, .docx, .html, .csv)."""
@@ -305,6 +328,8 @@ class ModelTableExporter:
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(content)
             return f"(HTML table exported to {filepath})"
+        elif ext == ".xlsx":
+            return self.to_xlsx(filepath)
         elif ext == ".csv":
             return self.to_csv(filepath)
         else:
@@ -358,6 +383,7 @@ class DemographicTableExporter:
                 g_key = int(g) if isinstance(g, (int, float, np.integer, np.floating)) and float(g).is_integer() else g
                 self.group_labels[g] = str(lbl_map.get(g, lbl_map.get(g_key, g)))
 
+        self.numeric_rows = []
         self.rows = self._build_rows()
 
     def _get_val_label(self, var, val):
@@ -366,7 +392,7 @@ class DemographicTableExporter:
         return str(lbl_map.get(val, lbl_map.get(v_key, val)))
 
     def _format_p(self, p):
-        if p is None or np.isnan(p):
+        if pd.isna(p):
             return ""
         if p < 0.001:
             return "<0.001"
@@ -385,7 +411,8 @@ class DemographicTableExporter:
                 # Total
                 s_tot = self.df[var].dropna()
                 mean_tot, sd_tot = s_tot.mean(), s_tot.std()
-                tot_str = f"{mean_tot:,.2f} ({sd_tot:,.2f})"
+                tot_str = f"{display_number(mean_tot, '.2f')} ({display_number(sd_tot, '.2f')})"
+                means, deviations = [], []
 
                 group_vals = {}
                 p_val = None
@@ -393,16 +420,21 @@ class DemographicTableExporter:
                     group_series = []
                     for g in self.groups:
                         s_g = self.df[self.df[self.by_var] == g][var].dropna()
-                        group_vals[g] = f"{s_g.mean():,.2f} ({s_g.std():,.2f})"
+                        group_mean, group_sd = s_g.mean(), s_g.std()
+                        means.append(group_mean)
+                        deviations.append(group_sd)
+                        group_vals[g] = f"{display_number(group_mean, '.2f')} ({display_number(group_sd, '.2f')})"
                         group_series.append(s_g)
                     try:
-                        if len(self.groups) == 2:
+                        if len(self.groups) == 2 and all(len(group) >= 2 for group in group_series):
                             _, p_val = self.stats.ttest_ind(group_series[0], group_series[1], equal_var=False)
-                        elif len(self.groups) > 2:
+                        elif len(self.groups) > 2 and all(len(group) for group in group_series):
                             _, p_val = self.stats.f_oneway(*group_series)
                     except Exception:
                         p_val = None
 
+                self.numeric_rows.append([var, 'Mean', *means, mean_tot, p_val])
+                self.numeric_rows.append([var, 'Std. dev.', *deviations, sd_tot, None])
                 rows.append({
                     'type': 'continuous',
                     'label': var,
@@ -422,6 +454,7 @@ class DemographicTableExporter:
                     except Exception:
                         p_val = None
 
+                self.numeric_rows.append([var, '', *([None] * len(self.groups)), None, p_val])
                 rows.append({
                     'type': 'cat_header',
                     'label': var,
@@ -438,13 +471,18 @@ class DemographicTableExporter:
                     lvl_tot_str = f"{n_tot_lvl:,} ({pct_tot:.1f}%)"
 
                     group_vals = {}
+                    counts, percentages = [], []
                     for g in self.groups:
                         df_g = self.df[self.df[self.by_var] == g]
                         n_g = len(df_g)
                         n_g_lvl = (df_g[var] == lvl).sum()
                         pct_g = (n_g_lvl / n_g * 100) if n_g > 0 else 0
+                        counts.append(n_g_lvl)
+                        percentages.append(pct_g)
                         group_vals[g] = f"{n_g_lvl:,} ({pct_g:.1f}%)"
 
+                    self.numeric_rows.append([lvl_lbl, 'Count', *counts, n_tot_lvl, None])
+                    self.numeric_rows.append([lvl_lbl, 'Percent', *percentages, pct_tot, None])
                     rows.append({
                         'type': 'cat_level',
                         'label': f"  {lvl_lbl}",
@@ -517,8 +555,12 @@ class DemographicTableExporter:
         return pd.DataFrame(data_rows, columns=cols)
 
     def to_csv(self, filepath):
-        df_out = self.to_dataframe()
-        df_out.to_csv(filepath, index=False)
+        header = ["Variable", "Statistic", *[f"{self.group_labels[g]} (N={(self.df[self.by_var] == g).sum()})" for g in self.groups],
+                  f"Total (N={len(self.df)})", "p-value"]
+        rows = [header, *self.numeric_rows]
+        if not self.groups:
+            rows = [row[:-1] for row in rows]
+        _write_table_rows(filepath, rows)
         return f"(Demographic table exported to {filepath})"
 
     def to_latex_booktabs(self, title="Demographic and Summary Statistics", label="tab:demographics"):
@@ -580,7 +622,7 @@ class DemographicTableExporter:
         dir_name = os.path.dirname(os.path.abspath(filepath))
         if dir_name:
             os.makedirs(dir_name, exist_ok=True)
-        if ext in (".csv",):
+        if ext in (".csv", ".xlsx"):
             return self.to_csv(filepath)
         elif ext in (".tex", ".latex"):
             content = self.to_latex_booktabs()

@@ -130,14 +130,18 @@ class TestResultsConsoleExport(unittest.TestCase):
     # =========================================================================
     # Test 4: Six/Seven-Column Regression Table
     # =========================================================================
+    def test_grouped_diagnostic_and_threshold_are_preserved(self):
+        diagnostics = extract_diagnostics_from_text("Root MSE = 1,402,510   Prob > F = <0.0001")
+        self.assertEqual(diagnostics, [("Root MSE", "1,402,510"), ("Prob > F", "<0.0001")])
+
     def test_04_six_column_regression_table(self):
         """Verifies robust regression table formats with 7 total columns."""
         ltx = format_table_as_latex(self.out_robust)
         self.assertIsNotNone(ltx)
         self.assertIn("\\begin{tabular}{lrrrrrr}", ltx)
         self.assertIn("price & Coefficient & Robust std. err. & t & P>|t|", ltx)
-        self.assertIn("mpg & 1034.0161 & 132.3453 & 7.81 & 0.001", ltx)
-        self.assertIn("\\_cons & -45918.6931 & 6628.9118 & -6.93 & 0.002", ltx)
+        self.assertIn("mpg & 1,034.0161 & 132.3453 & 7.81 & 0.001", ltx)
+        self.assertIn("\\_cons & -45,918.6931 & 6,628.9118 & -6.93 & 0.002", ltx)
 
     # =========================================================================
     # Test 5: Confidence Interval with Two Numerical Endpoints
@@ -146,11 +150,11 @@ class TestResultsConsoleExport(unittest.TestCase):
         """Verifies CI header spans 2 columns in LaTeX and has [Low] / [High] in Markdown."""
         ltx = format_table_as_latex(self.out_robust)
         self.assertIn("\\multicolumn{2}{c}{[95\\% conf. interval]}", ltx)
-        self.assertIn("666.5667 & 1401.4656 \\\\", ltx)
+        self.assertIn("666.5667 & 1,401.4656 \\\\", ltx)
 
         md = format_table_as_markdown(self.out_robust)
         self.assertIn("[95% conf. interval] [Low] | [95% conf. interval] [High]", md)
-        self.assertIn("666.5667 | 1401.4656 |", md)
+        self.assertIn("666.5667 | 1,401.4656 |", md)
 
     # =========================================================================
     # Test 6: Full OLS Output Containing ANOVA and Coefficient Sections (Defect A)
@@ -177,7 +181,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         # Table 2: Coefficients (7 columns)
         self.assertIn("\\begin{tabular}{lrrrrrr}", ltx)
         self.assertIn("price & Coefficient & Std. err. & t & P>|t|", ltx)
-        self.assertIn("mpg & 1034.0161 & 186.1726 & 5.55 & 0.005", ltx)
+        self.assertIn("mpg & 1,034.0161 & 186.1726 & 5.55 & 0.005", ltx)
 
         # Markdown: Must have 2 distinct markdown tables separated by blank lines
         md = format_table_as_markdown(self.out_reg)
@@ -197,7 +201,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         self.assertIsNotNone(ltx)
         self.assertEqual(ltx.count("\\begin{table}[htbp]"), 1)
         self.assertNotIn("Source", ltx)
-        self.assertIn("mpg & 1034.0161", ltx)
+        self.assertIn("mpg & 1,034.0161", ltx)
 
     # =========================================================================
     # Test 8: Multiple Commands in Console History
@@ -324,17 +328,17 @@ class TestResultsConsoleExport(unittest.TestCase):
     def test_15_numerical_fidelity(self):
         """Verifies exact bit-for-bit numerical parity between interpreter and exports."""
         ltx = format_table_as_latex(self.out_reg)
-        self.assertIn("1034.0161", ltx)
+        self.assertIn("1,034.0161", ltx)
         self.assertIn("186.1726", ltx)
         self.assertIn("5.55", ltx)
         self.assertIn("0.005", ltx)
         self.assertIn("517.1182", ltx)
-        self.assertIn("1550.9141", ltx)
-        self.assertIn("-45918.6931", ltx)
+        self.assertIn("1,550.9141", ltx)
+        self.assertIn("-45,918.6931", ltx)
 
         md = format_table_as_markdown(self.out_reg)
-        self.assertIn("1034.0161", md)
-        self.assertIn("-45918.6931", md)
+        self.assertIn("1,034.0161", md)
+        self.assertIn("-45,918.6931", md)
 
     # =========================================================================
     # Test 16: LaTeX Compilation Verification Gate
@@ -538,7 +542,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         ltx_m2 = format_full_report_as_latex(target_text, extra_diagnostics=records[0].diagnostics)
         self.assertIsNotNone(ltx_m2)
         self.assertIn("0.1009", ltx_m2, "Model 2 R-squared (0.1009) must be present")
-        self.assertIn("1707.4833", ltx_m2, "Model 2 Root MSE (1707.4833) must be present")
+        self.assertIn("1,707.4833", ltx_m2, "Model 2 Root MSE (1,707.4833) must be present")
         self.assertNotIn("0.9156", ltx_m2, "Model 1 R-squared (0.9156) must NOT contaminate Model 2")
         self.assertNotIn("21.69", ltx_m2, "Model 1 F-stat (21.69) must NOT contaminate Model 2")
 
@@ -750,7 +754,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         from gui_qt.main_window import PotatosticsQtWindow
         from engine.session_manager import save_session_bundle
 
-        window = PotatosticsQtWindow()
+        window = PotatosticsQtWindow(initial_file=False)
         self.addCleanup(window.close)
         window.dataset.load_dataframe(self.ds.df.copy())
         console = window.console
@@ -774,7 +778,8 @@ class TestResultsConsoleExport(unittest.TestCase):
                 select_coefficients(output)
                 for copy in (console._copy_full_report_as_latex, console._copy_full_report_as_markdown):
                     copy()
-                    report = app.clipboard().text()
+                    QtWidgets.QApplication.processEvents()
+                    report = QtWidgets.QApplication.clipboard().text()
                     self.assertIn(wanted, report)
                     self.assertNotIn(other, report)
 
@@ -821,7 +826,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         md = format_full_report_as_markdown(res)
         self.assertIsNotNone(md)
         self.assertIn("0.9156", md)
-        self.assertIn("1034.0161", md)
+        self.assertIn("1,034.0161", md)
         self.assertIn("10.0710", md)
         ltx = format_full_report_as_latex(res)
         self.assertIsNotNone(ltx)
@@ -867,7 +872,7 @@ class TestResultsConsoleExport(unittest.TestCase):
         md = format_full_report_as_markdown(self.out_reg)
         self.assertIsNotNone(md)
         self.assertIn("0.9156", md)
-        self.assertIn("1034.0161", md)
+        self.assertIn("1,034.0161", md)
 
     def test_p1_05_ambiguous_concatenated_output_raises(self):
         """5. Ambiguous concatenated output without boundaries raises AmbiguousReportingError."""

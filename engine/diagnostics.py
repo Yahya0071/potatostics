@@ -5,19 +5,27 @@ Ramsey RESET omitted variable test, and Durbin-Watson autocorrelation test.
 """
 
 import numpy as np
+import pandas as pd
 from scipy import stats
+
+
+def _ols_design(model):
+    if model.get('fitted_design') is None:
+        raise ValueError("Please refit the OLS model to use diagnostics on its original estimation sample.")
+    return np.asarray(model['fitted_design'], dtype=float)
+
+
+def iv_diagnostic_sample(model):
+    if model.get('iv_sample') is None:
+        raise ValueError("Please refit the IV model to use diagnostics on its original estimation sample.")
+    return pd.DataFrame(model['iv_sample'], copy=False)
 
 def compute_vif(model_result, df):
     indeps = [v for v in model_result['var_names'] if v != '_cons']
     if len(indeps) < 2:
         raise ValueError("VIF requires at least two independent variables.")
         
-    data_idx = model_result.get('data_index')
-    if data_idx is not None and not df.loc[data_idx].empty:
-        data = df.loc[data_idx, indeps].dropna()
-    else:
-        data = df[indeps].dropna()
-    X = data.to_numpy(dtype=float)
+    X = _ols_design(model_result)[:, [v != '_cons' for v in model_result['var_names']]]
     
     vif_rows = []
     # For each regressor j, regress on all other regressors
@@ -74,7 +82,7 @@ def compute_hettest(model_result, df):
         u_pred = Z @ gamma
         ss_reg = np.sum((u_pred - np.mean(u)) ** 2)
         lm_stat = float(0.5 * ss_reg)
-        p_val = float(1.0 - stats.chi2.cdf(lm_stat, 1))
+        p_val = float(stats.chi2.sf(lm_stat, 1))
     except Exception as e:
         raise ValueError(f"Hettest computation error: {e}")
         
@@ -87,42 +95,45 @@ def compute_hettest(model_result, df):
 
 def compute_ovtest(model_result, df):
     # Ramsey RESET test for omitted variables using y_hat^2, y_hat^3, y_hat^4
-    y_pred = model_result.get('y_pred')
-    depvar = model_result['depvar']
-    indeps = [v for v in model_result['var_names'] if v != '_cons']
-    data_idx = model_result['data_index']
-    
-    data = df.loc[data_idx]
-    y = data[depvar].to_numpy(dtype=float)
-    X_orig = data[indeps].to_numpy(dtype=float)
-    n = len(y)
-    k_orig = len(indeps)
+    y_pred = np.asarray(model_result['y_pred'], dtype=float)
+    residuals = np.asarray(model_result['resid'], dtype=float)
+    X_orig = _ols_design(model_result)
+    retained = [i for i, c in enumerate(model_result['coefs']) if not c.get('omitted')]
+    X_orig = X_orig[:, retained]
+    n = len(residuals)
     
     # Scale powers of fitted values to prevent overflow
-    y_std = (y_pred - np.mean(y_pred)) / (np.std(y_pred) + 1e-15)
+    centered = y_pred - np.mean(y_pred) if '_cons' in model_result['var_names'] else y_pred
+    scale = np.max(np.abs(centered))
+    if scale == 0:
+        raise ValueError("RESET requires variation in fitted values.")
+    y_std = centered / scale
     y2 = y_std ** 2
     y3 = y_std ** 3
     y4 = y_std ** 4
     
     # Unrestricted regression: y on X_orig, constant, y2, y3, y4
-    X_unrestricted = np.column_stack([X_orig, np.ones(n), y2, y3, y4])
+    X_unrestricted = np.column_stack([X_orig, y2, y3, y4])
     try:
-        XtX_ur = X_unrestricted.T @ X_unrestricted
-        beta_ur = np.linalg.inv(XtX_ur) @ (X_unrestricted.T @ y)
-        resid_ur = y - X_unrestricted @ beta_ur
+        # Fitted values are already in the restricted design's column space.
+        # Projecting its residuals therefore gives the same unrestricted SSE.
+        beta_ur, _, rank, _ = np.linalg.lstsq(X_unrestricted, residuals, rcond=None)
+        if rank != X_unrestricted.shape[1]:
+            raise ValueError("RESET requires three independent powers of the fitted values.")
+        resid_ur = residuals - X_unrestricted @ beta_ur
         ss_ur = float(np.sum(resid_ur ** 2))
         
         # Restricted regression: original model
         ss_r = model_result['ss_r']
         
         df_num = 3  # three powers added
-        df_den = n - k_orig - 1 - 3
+        df_den = n - int(rank)
         
         if df_den <= 0:
             raise ValueError("Insufficient degrees of freedom for RESET test.")
             
         f_stat = float(((ss_r - ss_ur) / df_num) / (ss_ur / df_den))
-        p_val = float(1.0 - stats.f.cdf(f_stat, df_num, df_den))
+        p_val = float(stats.f.sf(f_stat, df_num, df_den))
     except Exception as e:
         raise ValueError(f"OVtest computation error: {e}")
         
@@ -160,10 +171,7 @@ def compute_firststage(model_result, df):
     endog_vars = model_result['endog_vars']
     exog_vars = model_result['exog_vars']
     instruments = model_result['instruments']
-    data_idx = model_result.get('data_index')
-
-    cols = list(dict.fromkeys(endog_vars + exog_vars + instruments))
-    data = df.loc[data_idx, cols].dropna() if data_idx is not None else df[cols].dropna()
+    data = iv_diagnostic_sample(model_result)
     n = len(data)
     q = len(instruments)
 
@@ -190,6 +198,7 @@ def compute_firststage(model_result, df):
         tss = float(np.sum((y_fs - np.mean(y_fs)) ** 2))
 
         df_r = n - X_unres.shape[1]
+        test_df = df_r
         inv_XtX = np.linalg.pinv(X_unres.T @ X_unres)
 
         if vce in ('robust', 'hc1'):
@@ -198,20 +207,21 @@ def compute_firststage(model_result, df):
             vcov_fs = c * (inv_XtX @ (scores.T @ scores) @ inv_XtX)
             se = np.sqrt(np.maximum(0, np.diag(vcov_fs)))
             t_stat = np.where(se > 0, beta_unres / se, 0.0)
-            p_vals = 2.0 * (1.0 - stats.norm.cdf(np.abs(t_stat)))
+            p_vals = 2.0 * (stats.norm.sf(np.abs(t_stat)))
             try:
                 beta_excl = beta_unres[:q]
                 vcov_excl = vcov_fs[:q, :q]
                 f_stat = float((beta_excl.T @ np.linalg.inv(vcov_excl) @ beta_excl) / q)
-                p_val = float(1.0 - stats.f.cdf(f_stat, q, df_r))
+                p_val = float(stats.f.sf(f_stat, q, df_r))
             except Exception:
                 f_stat = float(((ssr_res - ssr_unres) / q) / (ssr_unres / df_r)) if df_r > 0 and ssr_unres > 0 else 0.0
-                p_val = float(1.0 - stats.f.cdf(f_stat, q, df_r)) if df_r > 0 else 1.0
+                p_val = float(stats.f.sf(f_stat, q, df_r)) if df_r > 0 else 1.0
 
         elif vce == 'cluster' and cluster_var and cluster_var in data.columns:
             clusters = data[cluster_var].to_numpy()
             unq_clust = np.unique(clusters)
             G = len(unq_clust)
+            test_df = G - 1
             meat = np.zeros((X_unres.shape[1], X_unres.shape[1]), dtype=float)
             for cl in unq_clust:
                 idx_c = (clusters == cl)
@@ -223,24 +233,24 @@ def compute_firststage(model_result, df):
             vcov_fs = q_factor * (inv_XtX @ meat @ inv_XtX)
             se = np.sqrt(np.maximum(0, np.diag(vcov_fs)))
             t_stat = np.where(se > 0, beta_unres / se, 0.0)
-            p_vals = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), max(1, G - 1)))
+            p_vals = 2.0 * (stats.t.sf(np.abs(t_stat), max(1, G - 1)))
             try:
                 beta_excl = beta_unres[:q]
                 vcov_excl = vcov_fs[:q, :q]
                 f_stat = float((beta_excl.T @ np.linalg.inv(vcov_excl) @ beta_excl) / q)
-                p_val = float(1.0 - stats.f.cdf(f_stat, q, max(1, G - 1)))
+                p_val = float(stats.f.sf(f_stat, q, max(1, G - 1)))
             except Exception:
                 f_stat = float(((ssr_res - ssr_unres) / q) / (ssr_unres / df_r)) if df_r > 0 and ssr_unres > 0 else 0.0
-                p_val = float(1.0 - stats.f.cdf(f_stat, q, max(1, G - 1))) if df_r > 0 else 1.0
+                p_val = float(stats.f.sf(f_stat, q, max(1, G - 1))) if df_r > 0 else 1.0
 
         else:
             s2 = ssr_unres / max(1, df_r)
             vcov_fs = s2 * inv_XtX
             se = np.sqrt(np.maximum(0, np.diag(vcov_fs)))
             t_stat = np.where(se > 0, beta_unres / se, 0.0)
-            p_vals = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), df_r))
+            p_vals = 2.0 * (stats.t.sf(np.abs(t_stat), df_r))
             f_stat = float(((ssr_res - ssr_unres) / q) / (ssr_unres / df_r)) if df_r > 0 and ssr_unres > 0 else 0.0
-            p_val = float(1.0 - stats.f.cdf(f_stat, q, df_r)) if df_r > 0 else 1.0
+            p_val = float(stats.f.sf(f_stat, q, df_r)) if df_r > 0 else 1.0
 
         r2 = 1.0 - (ssr_unres / tss) if tss > 0 else 0.0
         partial_r2 = (ssr_res - ssr_unres) / ssr_res if ssr_res > 0 else 0.0
@@ -260,7 +270,7 @@ def compute_firststage(model_result, df):
             'target': endog,
             'f_stat': f_stat,
             'df_num': q,
-            'df_den': df_r,
+            'df_den': test_df,
             'p_value': p_val,
             'r2': r2,
             'partial_r2': partial_r2,
@@ -281,10 +291,7 @@ def compute_endogenous(model_result, df):
     exog_vars = model_result['exog_vars']
     instruments = model_result['instruments']
     depvar = model_result['depvar']
-    data_idx = model_result.get('data_index')
-
-    cols = list(dict.fromkeys([depvar] + endog_vars + exog_vars + instruments))
-    data = df.loc[data_idx, cols].dropna() if data_idx is not None else df[cols].dropna()
+    data = iv_diagnostic_sample(model_result)
     n = len(data)
     m = len(endog_vars)
 
@@ -312,10 +319,10 @@ def compute_endogenous(model_result, df):
 
     df_den = n - X_unres.shape[1]
     wu_hausman_f = float(((ssr_res - ssr_unres) / m) / (ssr_unres / df_den))
-    wu_p = float(1.0 - stats.f.cdf(wu_hausman_f, m, df_den))
+    wu_p = float(stats.f.sf(wu_hausman_f, m, df_den))
 
     durbin_chi2 = float(m * wu_hausman_f)
-    durbin_p = float(1.0 - stats.chi2.cdf(durbin_chi2, m))
+    durbin_p = float(stats.chi2.sf(durbin_chi2, m))
 
     return {
         'wu_hausman_f': wu_hausman_f,
@@ -339,7 +346,6 @@ def compute_overid(model_result, df):
     endog_vars = model_result['endog_vars']
     exog_vars = model_result['exog_vars']
     instruments = model_result['instruments']
-    data_idx = model_result.get('data_index')
     resid = model_result['resid']
 
     L = len(instruments)
@@ -353,8 +359,7 @@ def compute_overid(model_result, df):
             'msg': "Model is exactly identified (or underidentified); no overidentifying restrictions."
         }
 
-    cols = list(dict.fromkeys(instruments + exog_vars))
-    data = df.loc[data_idx, cols].dropna() if data_idx is not None else df[cols].dropna()
+    data = iv_diagnostic_sample(model_result)
     n = len(data)
 
     Z_inst = data[instruments].to_numpy(dtype=float)
@@ -369,11 +374,11 @@ def compute_overid(model_result, df):
 
     r2_e = 1.0 - (ssr_fit / tss_resid) if tss_resid > 0 else 0.0
     sargan_chi2 = float(n * r2_e)
-    sargan_p = float(1.0 - stats.chi2.cdf(sargan_chi2, df_overid))
+    sargan_p = float(stats.chi2.sf(sargan_chi2, df_overid))
 
     df_den = n - Z_all.shape[1]
     basmann_f = float(((tss_resid - ssr_fit) / df_overid) / (ssr_fit / df_den)) if df_den > 0 and ssr_fit > 0 else 0.0
-    basmann_p = float(1.0 - stats.f.cdf(basmann_f, df_overid, df_den)) if df_den > 0 else 1.0
+    basmann_p = float(stats.f.sf(basmann_f, df_overid, df_den)) if df_den > 0 else 1.0
 
     return {
         'applicable': True,
@@ -484,7 +489,7 @@ def compute_brant_test(model_result, df):
     V_d = D @ V_star @ D.T
     chi2_all = float(max(0.0, d.T @ np.linalg.pinv(V_d) @ d))
     df_all = (num_cuts - 1) * k
-    p_all = float(1.0 - stats.chi2.cdf(chi2_all, df_all))
+    p_all = float(stats.chi2.sf(chi2_all, df_all))
 
     rows = [{
         'variable': 'All',
@@ -507,7 +512,7 @@ def compute_brant_test(model_result, df):
         v_dv = D_var @ v_var @ D_var.T
         chi2_v = float(max(0.0, d_v.T @ np.linalg.pinv(v_dv) @ d_v))
         df_v = num_cuts - 1
-        p_v = float(1.0 - stats.chi2.cdf(chi2_v, df_v))
+        p_v = float(stats.chi2.sf(chi2_v, df_v))
         rows.append({
             'variable': vname,
             'chi2': chi2_v,

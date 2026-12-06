@@ -931,7 +931,7 @@ class EsttabDialog(BaseBridgeDialog):
         f_layout = QtWidgets.QFormLayout()
 
         self.cmb_format = QtWidgets.QComboBox()
-        self.cmb_format.addItems(["Monospace Console", "LaTeX (booktabs)", "Word Document (.docx)", "HTML Table", "CSV Spreadsheet"])
+        self.cmb_format.addItems(["Monospace Console", "LaTeX (booktabs)", "Word Document (.docx)", "HTML Table", "CSV Spreadsheet", "Excel Workbook (.xlsx)"])
         self.cmb_format.currentIndexChanged.connect(self.update_syntax)
         f_layout.addRow("Export Format:", self.cmb_format)
 
@@ -966,6 +966,8 @@ class EsttabDialog(BaseBridgeDialog):
             filt = "HTML Files (*.html);;All Files (*.*)"
         elif "CSV" in fmt:
             filt = "CSV Files (*.csv);;All Files (*.*)"
+        elif "Excel" in fmt:
+            filt = "Excel Workbooks (*.xlsx);;All Files (*.*)"
 
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export Table As", "", filt)
         if path:
@@ -976,7 +978,8 @@ class EsttabDialog(BaseBridgeDialog):
         title = self.txt_title.text().strip()
         filepath = self.txt_file.text().strip()
 
-        using_str = f" using {filepath}" if filepath else ""
+        path_arg = f'"{filepath}"' if any(ch.isspace() for ch in filepath) else filepath
+        using_str = f" using {path_arg}" if filepath else ""
         opts = []
         if title and title != "Regression Results":
             opts.append(f'title("{title}")')
@@ -989,6 +992,8 @@ class EsttabDialog(BaseBridgeDialog):
             opts.append("html")
         elif "CSV" in fmt:
             opts.append("csv")
+        elif "Excel" in fmt:
+            opts.append("xlsx")
 
         opts_str = f", {', '.join(opts)}" if opts else ""
         cmd = f"esttab{using_str}{opts_str}"

@@ -297,6 +297,40 @@ def execute_by_prefix(interpreter, by_vars, sort_vars, is_bysort, sub_cmd_str):
 # ---------------------------------------------------------------------------
 # 2. Relational Dataset Merging (merge)
 # ---------------------------------------------------------------------------
+def _prepare_combination(master, using, merge_keys=None):
+    """Stage integer and Boolean columns before outer alignment introduces missing cells."""
+    left = master.copy(deep=False)
+    right = using.copy(deep=False)
+    for name in left.columns.union(right.columns, sort=False):
+        if name in left and name in right:
+            first = left[name].dtype
+            second = right[name].dtype
+            if first != second and first.kind in "iuf" and second.kind in "iuf":
+                common = np.result_type(getattr(first, "numpy_dtype", first),
+                                        getattr(second, "numpy_dtype", second))
+                # A shared float cannot distinguish adjacent wide integers, even
+                # when they are used as join keys. Box the original scalars first.
+                if common.kind == "f" and any(
+                    values.dtype.kind in "iu" and
+                    (values.gt(2**53).any() or values.lt(-(2**53)).any())
+                    for values in (left[name], right[name])
+                ):
+                    left[name] = left[name].astype(object)
+                    right[name] = right[name].astype(object)
+                    continue
+        if name in left and name in right and (merge_keys is None or name in merge_keys):
+            continue
+        for frame in (left, right):
+            if name not in frame:
+                continue
+            dtype = frame[name].dtype
+            if isinstance(dtype, np.dtype) and dtype.kind in "iub":
+                nullable = {"b": "boolean", "i": f"Int{8*dtype.itemsize}",
+                            "u": f"UInt{8*dtype.itemsize}"}[dtype.kind]
+                frame[name] = frame[name].astype(nullable)
+    return left, right
+
+
 def execute_merge(dataset, cmd):
     """
     Implements relational merge:
@@ -340,27 +374,20 @@ def execute_merge(dataset, cmd):
             return CommandResult(msg, ok=False, error=msg, return_code=459)
 
     merge_var = cmd.get_option("generate", "_merge")
-    if not cmd.has_option("nogenerate"):
-        if merge_var in df.columns:
-            return CommandResult(f"variable '{merge_var}' already defined; use generate() or drop _merge", ok=False, return_code=110)
+    if not cmd.has_option("nogenerate") and (merge_var in df.columns or merge_var in using_df.columns):
+        return CommandResult(f"variable '{merge_var}' already defined; use generate() or nogenerate", ok=False, return_code=110)
 
-    # Perform outer merge
-    # Mark master and using indicators
-    df['_m_flag_'] = 1
-    using_df['_u_flag_'] = 1
-
-    merged = pd.merge(df, using_df, on=key_vars, how='outer', suffixes=('', '_using_dup'))
-
-    # Calculate _merge status: 1 = master only, 2 = using only, 3 = matched
-    m_flag = merged['_m_flag_'] == 1
-    u_flag = merged['_u_flag_'] == 1
-    merged.drop(columns=['_m_flag_', '_u_flag_'], inplace=True)
-    df.drop(columns=['_m_flag_'], inplace=True, errors='ignore')
-
-    status = pd.Series(0, index=merged.index, dtype=int)
-    status[m_flag & ~u_flag] = 1
-    status[~m_flag & u_flag] = 2
-    status[m_flag & u_flag] = 3
+    left, right = _prepare_combination(df, using_df, key_vars)
+    # Private column labels cannot collide with any user-supplied variable name.
+    overlaps = {name: object() for name in right if name in left and name not in key_vars}
+    right = right.rename(columns=overlaps)
+    left_marker, right_marker = object(), object()
+    left[left_marker] = True
+    right[right_marker] = True
+    merged = pd.merge(left, right, on=key_vars, how='outer')
+    master_rows = merged.pop(left_marker).notna()
+    using_rows = merged.pop(right_marker).notna()
+    status = master_rows.astype(int) + 2 * using_rows.astype(int)
 
     n1 = int((status == 1).sum())
     n2 = int((status == 2).sum())
@@ -393,21 +420,12 @@ def execute_merge(dataset, cmd):
         merged = merged[keep_mask].copy()
         status = status[keep_mask]
 
-    # Reconcile duplicated columns from using if replace option
-    if cmd.has_option("replace"):
-        for c in list(merged.columns):
-            if c.endswith("_using_dup"):
-                orig = c[:-10]
-                merged[orig] = np.where(merged[c].notna(), merged[c], merged[orig])
-                merged.drop(columns=[c], inplace=True)
-    else:
-        # Keep master values, resolve using suffix
-        for c in list(merged.columns):
-            if c.endswith("_using_dup"):
-                orig = c[:-10]
-                # fill missing in master with using
-                merged[orig] = np.where(merged[orig].isna(), merged[c], merged[orig])
-                merged.drop(columns=[c], inplace=True)
+    for name, temporary in overlaps.items():
+        primary, fallback = merged[name], merged.pop(temporary)
+        if cmd.has_option("replace"):
+            primary, fallback = fallback, primary
+        present = primary.notna()
+        merged[name] = pd.concat([primary[present], fallback[~present]]).reindex(merged.index)
 
     if not cmd.has_option("nogenerate"):
         merged[merge_var] = status.values
@@ -458,9 +476,10 @@ def execute_append(dataset, cmd):
         using_df = using_df[using_cols]
 
     gen_var = cmd.get_option("generate")
+    if gen_var and (gen_var in df.columns or gen_var in using_df.columns):
+        return CommandResult(f"variable '{gen_var}' already defined", ok=False, return_code=110)
+    df, using_df = _prepare_combination(df, using_df)
     if gen_var:
-        if gen_var in df.columns:
-            return CommandResult(f"variable '{gen_var}' already defined", ok=False, return_code=110)
         df[gen_var] = 0
         using_df[gen_var] = 1
 

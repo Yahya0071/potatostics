@@ -104,6 +104,17 @@ class TestStage17ReferenceCrossCheck(unittest.TestCase):
             self.ds.load_dta(AUTO_PATH)
         self.interp = Interpreter(self.ds)
 
+    def test_grouped_coefficients_and_thresholds_in_text_log(self):
+        log = (". regress y x\n"
+               " y | Coefficient Std. err. t P>|t| [95% conf. interval]\n"
+               " x | -1,064,318 1.234e-06 -8.1e+11 <0.001 -1,064,319 -1,064,317\n")
+        row = parse_reference_log(log)["regress"]["table"]["x"]
+        self.assertEqual(row["coef"], -1064318)
+        self.assertEqual(row["se"], 1.234e-6)
+        self.assertEqual(row["dec_se"], 9)
+        self.assertIsNone(row["p"])
+        self.assertEqual(row["p_upper_bound"], 0.001)
+
     def test_01_reference_log_parser_and_sample_crosscheck(self):
         """Verify parser accurately extracts tables and compares to 4 decimals."""
         models = parse_reference_log(SAMPLE_REFERENCE_LOG)

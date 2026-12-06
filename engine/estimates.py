@@ -4,6 +4,9 @@ Powers 'estimates store', 'estimates table', and 'esttab' publication-ready expo
 """
 
 
+from engine.formatter import display_number
+
+
 class EstimatesStore:
     def __init__(self):
         self.store = {}
@@ -25,7 +28,7 @@ class EstimatesStore:
         lines.append("-" * 65)
         for name, m in self.store.items():
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            lines.append(f"{name:<15} {m['model_type']:<12} {m['depvar']:<12} {m['n']:>8,} {r2_val:>15.4f}")
+            lines.append(f"{name:<15} {m['model_type']:<12} {m['depvar']:<12} {m['n']:>8,} {display_number(r2_val, '>15.4f')}")
         return "\n".join(lines)
 
     def generate_comparison_table(self, model_names=None):
@@ -66,8 +69,8 @@ class EstimatesStore:
                     se = row['se']
                     # Stars
                     stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    coef_strs.append(f"{b:10.4f}{stars:<3}")
-                    se_strs.append(f"({se:10.4f})   ")
+                    coef_strs.append(f"{display_number(b, '10.4f')}{stars:<3}")
+                    se_strs.append(f"({display_number(se, '10.4f')})   ")
                 else:
                     coef_strs.append(f"{'':^{col_w}}")
                     se_strs.append(f"{'':^{col_w}}")
@@ -83,7 +86,7 @@ class EstimatesStore:
         r2_strs = []
         for m in models.values():
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r2_strs.append(f"{r2_val:^{col_w}.4f}")
+            r2_strs.append(f"{display_number(r2_val):^{col_w}}")
         lines.append(f"{'R-squared':<14} | " + " ".join(r2_strs))
         lines.append("-" * 15 + "+" + "-" * (col_w * len(models) + len(models)))
         lines.append("* p<0.10, ** p<0.05, *** p<0.01; standard errors in parentheses")

@@ -433,5 +433,42 @@ class TestSection4And5PySide6AndThreading(unittest.TestCase):
         self.assertEqual(dlg_vif.txt_syntax.text().strip(), "estat vif")
 
 
+class TestResearchResultDisplay(unittest.TestCase):
+    def test_number_formatting_preserves_sign_precision_and_large_integers(self):
+        from engine.formatter import display_number
+
+        self.assertEqual(display_number(-1064318.0436), "-1,064,318")
+        self.assertEqual(display_number(1402510.1703), "1,402,510")
+        self.assertEqual(display_number(12345.625), "12,345.6250")
+        self.assertEqual(display_number(2**64 - 1), "18,446,744,073,709,551,615")
+        self.assertEqual(float(display_number(-1.5e-9)), -1.5e-9)
+        self.assertEqual(display_number(1e-19, ".3f", pvalue=True), "<0.001")
+        self.assertEqual(display_number(.001, ".3f", pvalue=True), "0.001")
+
+    def test_large_outcomes_and_long_regressor_align_in_public_commands(self):
+        import numpy as np
+        import pandas as pd
+        from engine.dataset import Dataset
+        from engine.interpreter import Interpreter
+
+        x = np.arange(20)
+        regressor = "val_total_cash_million_sar"
+        ds = Dataset()
+        ds.load_dataframe(pd.DataFrame({"cards_issued": -4_000_000 + 1_700_000*x + x**2, regressor: x}))
+        interpreter = Interpreter(ds)
+        result = interpreter.execute(f"regress cards_issued {regressor}")
+        self.assertTrue(result.ok, result)
+        anova, coefficients = result.output.split("\n\n")
+        self.assertEqual(len({line.index("=") for line in anova.splitlines()}), 1)
+        self.assertEqual(len({line.index("|") for line in coefficients.splitlines() if "|" in line}), 1)
+        model = interpreter.estimates.last_model
+        intercept = model["coefs"][-1]["coef"]
+        self.assertIn(format(intercept, ",.0f"), coefficients)
+        self.assertNotEqual(intercept, round(intercept))
+        summary = interpreter.execute(f"summarize cards_issued {regressor}")
+        self.assertTrue(summary.ok, summary)
+        self.assertEqual(len({line.index("|") for line in summary.splitlines() if "|" in line}), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

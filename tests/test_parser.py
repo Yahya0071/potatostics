@@ -14,6 +14,7 @@ Covers:
 """
 
 import os
+import tempfile
 import unittest
 import numpy as np
 import pandas as pd
@@ -257,6 +258,17 @@ class TestFunctionsAndTimeSeries(unittest.TestCase):
         self.assertTrue(pd.isna(self.ds.df["l_price"].iloc[0]))
         self.assertEqual(self.ds.df["l_price"].iloc[1], self.ds.df["price"].iloc[0])
 
+    def test_failed_tsset_preserves_panel_and_observations(self):
+        self.ds.load_dataframe(pd.DataFrame({
+            "panel": [1, 1, 2], "time": [1, 2, 1], "bad": [3, 2, float("nan")]
+        }))
+        self.assertTrue(self.interp.execute("xtset panel time").ok)
+        before = self.ds.df.copy()
+        result = self.interp.execute("tsset bad")
+        self.assertFalse(result.ok)
+        self.assertEqual((self.interp.panelvar, self.interp.timevar), ("panel", "time"))
+        pd.testing.assert_frame_equal(self.ds.df, before)
+
     def test_37_lead_and_difference_operators(self):
         self.ds.df["time"] = list(range(1, self.ds.N + 1))
         self.interp.execute("tsset time")
@@ -342,6 +354,50 @@ class TestFactorVariableNotation(unittest.TestCase):
 
 
 class TestVarianceAndClustering(unittest.TestCase):
+    def test_firststage_large_coefficients_and_small_probabilities(self):
+        rng = np.random.default_rng(53)
+        z = rng.normal(size=100)
+        x = 1_500_000 * z + rng.normal(scale=50_000, size=100)
+        ds = Dataset()
+        ds.load_dataframe(pd.DataFrame({"x": x, "z": z, "y": x + rng.normal(size=100)}))
+        interp = Interpreter(ds)
+        self.assertTrue(interp.execute("ivregress 2sls y (x = z)").ok)
+        result = interp.execute("estat firststage")
+        self.assertTrue(result.ok, result)
+        slope = np.polyfit(z, x, 1)[0]
+        self.assertIn(f"{slope:,.0f}", result.output)
+        self.assertIn("<0.0001", result.output)
+
+    def test_putexcel_grouped_model_values_remain_numeric(self):
+        from openpyxl import load_workbook
+
+        ds = Dataset()
+        ds.load_dataframe(pd.DataFrame({"x": [0, 1, 2, 3], "y": [10, 1_500_009, 3_000_014, 4_500_013]}))
+        interp = Interpreter(ds)
+        self.assertTrue(interp.execute("regress y x").ok)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.xlsx")
+            self.assertTrue(interp.execute(f'putexcel set "{path}", replace').ok)
+            self.assertTrue(interp.execute('putexcel A1 = matrix(e(b)) A2 = (e(F)) A3 = (2025)').ok)
+            wb = load_workbook(path)
+            try:
+                for address, expected in [('A1', interp.registers.b['x']), ('A2', interp.registers.get_e('F'))]:
+                    cell = wb.active[address]
+                    self.assertEqual(cell.data_type, 'n')
+                    self.assertTrue(np.isclose(cell.value, expected, rtol=1e-14))
+                    self.assertIn('#,##0', cell.number_format)
+                self.assertEqual(wb.active['A3'].number_format, 'General')
+                wb.active['A1'].number_format = '0.0000'
+                wb.save(path)
+            finally:
+                wb.close()
+            self.assertTrue(interp.execute("putexcel A1 = matrix(e(b))").ok)
+            reopened = load_workbook(path)
+            try:
+                self.assertEqual(reopened.active['A1'].number_format, '0.0000')
+            finally:
+                reopened.close()
+
     """Tests vce(robust), vce(hc2), vce(hc3), and vce(cluster var) against statsmodels."""
 
     def setUp(self):
@@ -430,7 +486,7 @@ class TestStructuredErrorsAndReturnCodes(unittest.TestCase):
         # CommandResult subclasses str so standard string methods work seamlessly
         res = self.interp.execute("summarize price")
         self.assertTrue(res.startswith("Variable"))
-        self.assertIn("5609.4000", res)
+        self.assertIn("5,609.4000", res)
         self.assertEqual(len(res), len(str(res)))
 
 

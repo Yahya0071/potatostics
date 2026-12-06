@@ -23,6 +23,7 @@ from engine.parser import (
     CommandResult
 )
 from engine.formatter import (
+    display_number,
     format_describe, format_summarize, format_summarize_detail, format_regression,
     format_tabulate_1way, format_tabulate_2way, format_correlate,
     format_logit, format_ivregress, format_panel_fe, format_panel_re, format_hausman, format_wald_test,
@@ -1026,15 +1027,16 @@ class Interpreter:
         if timevar not in self.dataset.df.columns:
             return CommandResult(f"variable '{timevar}' not found", ok=False, return_code=111)
             
-        if self.dataset.df[timevar].duplicated().any():
+        times = self.dataset.df[timevar]
+        if times.isna().any():
+            return CommandResult("missing time values in sample", ok=False, return_code=459)
+        if times.duplicated().any():
             return CommandResult("repeated time values in sample", ok=False, return_code=451)
             
-        self.dataset.df = self.dataset.df.sort_values(by=timevar).reset_index(drop=True)
-        self.timevar = timevar
-        self.panelvar = None
+        sorted_frame = self.dataset.df.sort_values(by=timevar).reset_index(drop=True)
 
         # Check for gaps
-        t_vals = self.dataset.df[timevar].to_numpy()
+        t_vals = sorted_frame[timevar].to_numpy()
         diffs = np.diff(t_vals)
         has_gaps = not np.all(diffs == 1) if len(diffs) > 0 else False
         gap_str = "(but with gaps)" if has_gaps else ""
@@ -1043,6 +1045,9 @@ class Interpreter:
             f"       time variable:  {timevar}, {int(t_vals[0])} to {int(t_vals[-1])}",
             f"                delta:  1 unit {gap_str}".strip()
         ]
+        self.dataset.df = sorted_frame
+        self.timevar = timevar
+        self.panelvar = None
         return CommandResult("\n".join(lines), ok=True)
 
     def _cmd_xtset(self, cmd):
@@ -1260,7 +1265,7 @@ class Interpreter:
             p_val = None
         else:
             not_pos_def = False
-            p_val = float(1.0 - stats.chi2.cdf(chi2_stat, rank)) if rank > 0 else 1.0
+            p_val = float(stats.chi2.sf(chi2_stat, rank)) if rank > 0 else 1.0
 
         self.registers.clear_r()
         self.registers.set_r_scalar('chi2', chi2_stat)
@@ -1497,14 +1502,14 @@ class Interpreter:
             lines = ["First-stage regression summary", "=" * 70]
             for r in results:
                 lines.append(f"Target endogenous variable: {r['target']}")
-                lines.append(f"  R-squared:                  {r['r2']:>10.4f}")
-                lines.append(f"  Partial R-squared:          {r['partial_r2']:>10.4f}")
-                lines.append(f"  First-stage F({r['df_num']}, {r['df_den']}):      {r['f_stat']:>10.4f}   Prob > F = {r['p_value']:>8.4f}")
+                lines.append(f"  R-squared:                  {display_number(r['r2'], '>10.4f')}")
+                lines.append(f"  Partial R-squared:          {display_number(r['partial_r2'], '>10.4f')}")
+                lines.append(f"  First-stage F({r['df_num']:,}, {r['df_den']:,}):      {display_number(r['f_stat'], '>10.4f')}   Prob > F = {display_number(r['p_value'], '>8.4f', pvalue=True)}")
                 lines.append("-" * 70)
                 lines.append(f"  {'Variable':<18} {'Coef':>10} {'Std. Err.':>10} {'t':>8} {'P>|t|':>8}")
                 lines.append("-" * 70)
                 for c in r['coefs']:
-                    lines.append(f"  {c['name']:<18} {c['coef']:>10.4f} {c['se']:>10.4f} {c['t']:>8.2f} {c['p']:>8.4f}")
+                    lines.append(f"  {c['name']:<18} {display_number(c['coef'], '>10.4f')} {display_number(c['se'], '>10.4f')} {display_number(c['t'], '>8.2f')} {display_number(c['p'], '>8.4f', pvalue=True)}")
                 lines.append("=" * 70)
             return CommandResult("\n".join(lines), ok=True)
         except Exception as e:
@@ -1520,8 +1525,8 @@ class Interpreter:
                 "Tests of endogeneity (Wu-Hausman / Durbin)",
                 "Ho: variables are exogenous",
                 "-" * 65,
-                f"Wu-Hausman F({r['df_num']}, {r['df_den']})        = {r['wu_hausman_f']:>10.4f}   Prob > F    = {r['wu_p']:>8.4f}",
-                f"Durbin chi2({r['durbin_df']})               = {r['durbin_chi2']:>10.4f}   Prob > chi2 = {r['durbin_p']:>8.4f}",
+                f"Wu-Hausman F({r['df_num']:,}, {r['df_den']:,})        = {display_number(r['wu_hausman_f'], '>10.4f')}   Prob > F    = {display_number(r['wu_p'], '>8.4f', pvalue=True)}",
+                f"Durbin chi2({r['durbin_df']:,})               = {display_number(r['durbin_chi2'], '>10.4f')}   Prob > chi2 = {display_number(r['durbin_p'], '>8.4f', pvalue=True)}",
                 "-" * 65
             ]
             return CommandResult("\n".join(lines), ok=True)
@@ -1540,8 +1545,8 @@ class Interpreter:
                 "Tests of overidentifying restrictions (Sargan / Basmann)",
                 "Ho: overidentifying restrictions are valid",
                 "-" * 65,
-                f"Sargan chi2({r['df']})               = {r['sargan_chi2']:>10.4f}   Prob > chi2 = {r['sargan_p']:>8.4f}",
-                f"Basmann F({r['df']}, {r['df_den']})          = {r['basmann_f']:>10.4f}   Prob > F    = {r['basmann_p']:>8.4f}",
+                f"Sargan chi2({r['df']:,})               = {display_number(r['sargan_chi2'], '>10.4f')}   Prob > chi2 = {display_number(r['sargan_p'], '>8.4f', pvalue=True)}",
+                f"Basmann F({r['df']:,}, {r['df_den']:,})          = {display_number(r['basmann_f'], '>10.4f')}   Prob > F    = {display_number(r['basmann_p'], '>8.4f', pvalue=True)}",
                 "-" * 65
             ]
             return CommandResult("\n".join(lines), ok=True)
@@ -1560,7 +1565,7 @@ class Interpreter:
             lines = [
                 "First-stage F (classical) Weak Instrument Diagnostic",
                 "-" * 65,
-                f"First-stage F statistic:                    {eff_f:>10.4f}",
+                f"First-stage F statistic:                    {display_number(eff_f, '>10.4f')}",
                 "Stock-Yogo rule-of-thumb threshold:                 10.00",
                 "-" * 65,
                 f"Instrument Strength Assessment:              {status}",
@@ -2013,7 +2018,7 @@ class Interpreter:
     def _cmd_esttab(self, cmd):
         tokens = cmd.body.split()
         # Collect models: if specific model names passed, use them; else all stored models; else last active model
-        model_names = [t for t in tokens if not t.startswith("-") and not t.startswith("/") and not any(t.lower().endswith(ext) for ext in ('.tex', '.docx', '.html', '.htm', '.csv'))]
+        model_names = [t for t in tokens if not t.startswith("-") and not t.startswith("/") and not any(t.lower().endswith(ext) for ext in ('.tex', '.docx', '.html', '.htm', '.csv', '.xlsx'))]
         if model_names:
             models = {name: self.estimates.store[name] for name in model_names if name in self.estimates.store}
             if not models:
@@ -2033,7 +2038,7 @@ class Interpreter:
         target_file = cmd.using
         if not target_file:
             for t in tokens:
-                if any(t.lower().endswith(ext) for ext in ('.tex', '.docx', '.html', '.htm', '.csv')):
+                if any(t.lower().endswith(ext) for ext in ('.tex', '.docx', '.html', '.htm', '.csv', '.xlsx')):
                     target_file = t
                     break
 
@@ -2044,6 +2049,11 @@ class Interpreter:
                     if not target_file.endswith('.docx'):
                         target_file += '.docx'
                     msg = exporter.to_docx(target_file, title=title)
+                    return CommandResult(f"{msg}\n\n" + exporter.to_ascii_text(), ok=True)
+                elif tf_lower.endswith('.xlsx') or cmd.has_option('xlsx'):
+                    if not tf_lower.endswith('.xlsx'):
+                        target_file += '.xlsx'
+                    msg = exporter.to_xlsx(target_file)
                     return CommandResult(f"{msg}\n\n" + exporter.to_ascii_text(), ok=True)
                 elif tf_lower.endswith('.csv') or cmd.has_option('csv'):
                     if not target_file.endswith('.csv'):
@@ -2115,6 +2125,8 @@ class Interpreter:
             table_txt = exporter.to_ascii_text()
             export_msg = ""
             if export_file:
+                if export_file[0] == export_file[-1] and export_file[0] in ("'", '"'):
+                    export_file = export_file[1:-1]
                 export_msg = "\n" + exporter.export(export_file)
 
             return CommandResult(table_txt + export_msg, ok=True)
@@ -2557,7 +2569,7 @@ class Interpreter:
                 self.plot_callback('binscatter', df_sub, yvar=yvar, xvar=xvar, byvar=byvar, n_bins=nbins, controls=controls, line=line_opt, theme=theme)
             lines = [
                 f"Binned Scatter Plot: {yvar} on {xvar}" + (f" (by {byvar})" if byvar else ""),
-                f"Quantile bins: {nbins} | OLS Slope: {res['slope']:.4f} (SE: {res['se']:.4f}) | R2: {res['r2']:.4f}"
+                f"Quantile bins: {nbins} | OLS Slope: {display_number(res['slope'], '.4f')} (SE: {display_number(res['se'], '.4f')}) | R2: {display_number(res['r2'], '.4f')}"
             ]
             if save_path:
                 lines.append(f"(Graph saved to {save_path})")
@@ -2590,9 +2602,9 @@ class Interpreter:
             if not save_path and self.plot_callback:
                 self.plot_callback('rdplot', df_sub, yvar=yvar, xvar=xvar, cutoff=cutoff, bandwidth=res['bandwidth'], n_bins=nbins, theme=theme)
             lines = [
-                f"Regression Discontinuity Plot: {yvar} on {xvar} (Cutoff c = {cutoff:0.2f})",
-                f"Local Linear Jump (tau): {res['tau']:.4f} (SE: {res['se']:.4f}, p: {res['p_value']:.4f})",
-                f"95% CI: [{res['ci_lower']:.4f}, {res['ci_upper']:.4f}] | Bandwidth h = {res['bandwidth']:.3f} (N_eff = {res['n_effective']})"
+                f"Regression Discontinuity Plot: {yvar} on {xvar} (Cutoff c = {display_number(cutoff, '0.2f')})",
+                f"Local Linear Jump (tau): {display_number(res['tau'], '.4f')} (SE: {display_number(res['se'], '.4f')}, p: {display_number(res['p_value'], '.4f', pvalue=True)})",
+                f"95% CI: [{display_number(res['ci_lower'], '.4f')}, {display_number(res['ci_upper'], '.4f')}] | Bandwidth h = {display_number(res['bandwidth'], '.3f')} (N_eff = {res['n_effective']:,})"
             ]
             if save_path:
                 lines.append(f"(Graph saved to {save_path})")
@@ -3424,9 +3436,15 @@ class Interpreter:
         ws = wb[self.putexcel_sheet] if self.putexcel_sheet in wb.sheetnames else wb.active
 
         from openpyxl.utils.cell import coordinate_to_tuple
+        from engine.exporters import excel_result_format
+
+        def write_statistic(cell, value):
+            cell.value = value
+            if cell.number_format == "General" and abs(value) >= 1000:
+                cell.number_format = excel_result_format(value)
 
         # Support assignments: A1 = ("text") B2 = (123) A5 = matrix(e(b)) etc.
-        assignments = re.findall(r'([A-Za-z]+[0-9]+)\s*=\s*(matrix\([^)]*\)[)]?|\([^)]*\)|"[^"]*"|\'[^\']*\'|\S+)', cmd.body)
+        assignments = re.findall(r'([A-Za-z]+[0-9]+)\s*=\s*(matrix\([^)]*\)[)]?|\([er]\([^()]*\)\)|\([^)]*\)|"[^"]*"|\'[^\']*\'|\S+)', cmd.body)
         for cell_ref, raw_expr in assignments:
             cell_ref = cell_ref.upper()
             expr = raw_expr.strip()
@@ -3436,32 +3454,34 @@ class Interpreter:
                 inner = expr[7:-1].strip().lower()
                 row_idx, col_idx = coordinate_to_tuple(cell_ref)
                 if inner == "e(b)":
-                    col_offset = 0
-                    for vname, val in self.registers.b.items():
-                        ws.cell(row=row_idx, column=col_idx + col_offset, value=float(val))
-                        col_offset += 1
+                    for offset, value in enumerate(self.registers.b.values()):
+                        write_statistic(ws.cell(row_idx, col_idx + offset), float(value))
                 elif inner == "e(v)":
                     vcov = self.registers.vcov
                     if vcov is not None:
                         for r_i in range(vcov.shape[0]):
                             for c_i in range(vcov.shape[1]):
-                                ws.cell(row=row_idx + r_i, column=col_idx + c_i, value=float(vcov[r_i, c_i]))
+                                write_statistic(ws.cell(row_idx + r_i, col_idx + c_i), float(vcov[r_i, c_i]))
                 continue
 
             # Strip enclosing parentheses if present
             if expr.startswith("(") and expr.endswith(")"):
                 expr = expr[1:-1].strip()
 
+            register_match = re.fullmatch(r"([er])\(([^()]+)\)", expr)
+            register = (self.registers.e_scalars if register_match and register_match[1] == "e"
+                        else self.registers.r_scalars)
+            if register_match and register_match[2] in register:
+                write_statistic(ws[cell_ref], register[register_match[2]])
+                continue
             if (expr.startswith('"') and expr.endswith('"')) or (expr.startswith("'") and expr.endswith("'")):
                 val = expr[1:-1]
             elif expr in self.registers.e_scalars:
-                val = self.registers.e_scalars[expr]
+                write_statistic(ws[cell_ref], self.registers.e_scalars[expr])
+                continue
             elif expr in self.registers.r_scalars:
-                val = self.registers.r_scalars[expr]
-            elif expr.startswith("e(") and expr.endswith(")") and expr[2:-1] in self.registers.e_scalars:
-                val = self.registers.e_scalars[expr[2:-1]]
-            elif expr.startswith("r(") and expr.endswith(")") and expr[2:-1] in self.registers.r_scalars:
-                val = self.registers.r_scalars[expr[2:-1]]
+                write_statistic(ws[cell_ref], self.registers.r_scalars[expr])
+                continue
             else:
                 try:
                     val = float(expr)

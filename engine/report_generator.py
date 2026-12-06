@@ -5,6 +5,7 @@ regression tables, and model comparisons using python-docx.
 """
 
 import os
+from engine.formatter import display_number
 from docx import Document
 from docx.shared import Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -47,10 +48,10 @@ def generate_docx_report(filepath, dataset, estimates_store):
         row_cells = table_su.add_row().cells
         row_cells[0].text = s['var']
         row_cells[1].text = f"{s['obs']:,}"
-        row_cells[2].text = f"{s['mean']:.4f}"
-        row_cells[3].text = f"{s['std']:.4f}"
-        row_cells[4].text = f"{s['min']:.4f}"
-        row_cells[5].text = f"{s['max']:.4f}"
+        row_cells[2].text = f"{display_number(s['mean'])}"
+        row_cells[3].text = f"{display_number(s['std'])}"
+        row_cells[4].text = f"{display_number(s['min'])}"
+        row_cells[5].text = f"{display_number(s['max'])}"
 
     # 2. Estimation Models
     doc.add_heading("2. Econometric Estimation Models", level=1)
@@ -94,8 +95,8 @@ def generate_docx_report(filepath, dataset, estimates_store):
                     p = row['p']
                     se = row['se']
                     stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    r_c[idx + 1].text = f"{b:.4f}{stars}"
-                    r_se[idx + 1].text = f"({se:.4f})"
+                    r_c[idx + 1].text = f"{display_number(b)}{stars}"
+                    r_se[idx + 1].text = f"({display_number(se)})"
                 else:
                     r_c[idx + 1].text = ""
                     r_se[idx + 1].text = ""
@@ -112,7 +113,7 @@ def generate_docx_report(filepath, dataset, estimates_store):
         r_r2[0].paragraphs[0].runs[0].bold = True
         for idx, m in enumerate(models.values()):
             r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r_r2[idx + 1].text = f"{r2_val:.4f}"
+            r_r2[idx + 1].text = f"{display_number(r2_val)}"
 
         p_note = doc.add_paragraph()
         p_note.add_run("* p<0.10, ** p<0.05, *** p<0.01. Standard errors in parentheses.").italic = True
@@ -131,10 +132,10 @@ def generate_docx_report(filepath, dataset, estimates_store):
         for r in m['coefs']:
             rc = table_m.add_row().cells
             rc[0].text = r['name']
-            rc[1].text = f"{r['coef']:.4f}"
-            rc[2].text = f"{r['se']:.4f}"
-            rc[3].text = f"{r.get('t', r.get('z', 0.0)):.2f}"
-            rc[4].text = f"{r['p']:.4f}"
+            rc[1].text = f"{display_number(r['coef'])}"
+            rc[2].text = f"{display_number(r['se'])}"
+            rc[3].text = display_number(r.get("t", r.get("z", 0.0)), ".2f")
+            rc[4].text = display_number(r["p"], pvalue=True)
     else:
         doc.add_paragraph("No estimation models currently stored in memory.")
 

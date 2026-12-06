@@ -37,6 +37,19 @@ from engine.causal_modern import compute_csdid, compute_synth, compute_event_stu
 
 
 class TestSection2AuditFixes(unittest.TestCase):
+    def test_ols_preserves_small_tail_probabilities(self):
+        x = np.arange(60, dtype=float)
+        self.dataset.load_dataframe(pd.DataFrame({"x": x, "y": 2 * x + 10 * np.cos(x)}))
+        for option in ("", ", robust"):
+            with self.subTest(option=option):
+                self.assertTrue(self.interp.execute(f"regress y x{option}").ok)
+                fit = self.interp.estimates.last_model
+                slope = next(row for row in fit["coefs"] if row["name"] == "x")
+                expected = 2 * stats.t.sf(abs(slope["t"]), fit["df_r"])
+                self.assertGreater(expected, 0)
+                self.assertLess(expected, 1e-20)
+                np.testing.assert_allclose([slope["p"], fit["prob_f"]], expected, rtol=1e-12, atol=0)
+
     def setUp(self):
         np.random.seed(42)
         self.dataset = Dataset()

@@ -5,6 +5,7 @@ estimated coefficients and standard errors against Potatostics.
 """
 
 import re
+from decimal import Decimal
 from typing import Dict, Any, List
 
 
@@ -61,20 +62,25 @@ def parse_reference_log(log_text: str) -> Dict[str, Any]:
                     nums_str = parts[1].strip()
                     
                     if var_name:
-                        # Extract numerical tokens (handles leading dots like .6413538, negative signs)
-                        num_tokens = re.findall(r"[-+]?(?:\d*\.\d+|\d+)", nums_str)
+                        # Read whole cells so separators, exponents and missing cells stay in column.
+                        num_tokens = [cell.replace(",", "") for cell in nums_str.split()]
                         if len(num_tokens) >= 2:
                             try:
                                 coef_str = num_tokens[0]
                                 se_str = num_tokens[1]
                                 coef = float(coef_str)
                                 se = float(se_str)
-                                stat = float(num_tokens[2]) if len(num_tokens) >= 3 else None
-                                pval = float(num_tokens[3]) if len(num_tokens) >= 4 else None
+                                stat = float(num_tokens[2]) if len(num_tokens) >= 3 and num_tokens[2] != "." else None
+                                p_token = num_tokens[3] if len(num_tokens) >= 4 else "."
+                                bounded = p_token.startswith("<")
+                                pval = None if bounded or p_token == "." else float(p_token)
                                 
                                 # Count printed decimal places
-                                dec_coef = len(coef_str.split(".")[1]) if "." in coef_str else 0
-                                dec_se = len(se_str.split(".")[1]) if "." in se_str else 0
+                                printed_coef, printed_se = Decimal(coef_str), Decimal(se_str)
+                                if not (printed_coef.is_finite() and printed_se.is_finite()):
+                                    raise ValueError("Nonfinite coefficient or standard error")
+                                dec_coef = max(0, -printed_coef.as_tuple().exponent)
+                                dec_se = max(0, -printed_se.as_tuple().exponent)
                                 
                                 table[var_name] = {
                                     "coef": coef,
@@ -84,6 +90,8 @@ def parse_reference_log(log_text: str) -> Dict[str, Any]:
                                     "dec_coef": dec_coef,
                                     "dec_se": dec_se,
                                 }
+                                if bounded:
+                                    table[var_name]["p_upper_bound"] = float(p_token[1:])
                             except ValueError:
                                 pass
                 i += 1

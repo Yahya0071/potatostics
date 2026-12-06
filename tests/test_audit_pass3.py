@@ -26,6 +26,93 @@ class TestAuditPass3(unittest.TestCase):
         self.ds = Dataset()
         self.interp = Interpreter(self.ds)
 
+    def test_reset_uses_original_estimation_sample_after_sort(self):
+        from engine.diagnostics import compute_ovtest
+        import statsmodels.api as sm
+        from statsmodels.stats.diagnostic import linear_reset
+
+        self.assertTrue(self.interp.execute(f'use "{AUTO_PATH}"').ok)
+        self.assertTrue(self.interp.execute("regress price mpg if mpg > 18").ok)
+        model = self.interp.estimates.last_model
+        sample = self.ds.df.loc[self.ds.df.mpg > 18]
+        # Express price in thousands to keep the reference's raw fourth power well scaled.
+        ref = linear_reset(sm.OLS(sample.price / 1000, sm.add_constant(sample.mpg)).fit(),
+                           power=4, test_type="fitted", use_f=True)
+        before = self.interp.execute("estat ovtest")
+        self.assertTrue(before.ok, before)
+        self.assertTrue(self.interp.execute("sort weight").ok)
+        after = self.interp.execute("estat ovtest")
+        self.assertTrue(after.ok, after)
+        self.assertEqual(before.output, after.output)
+        result = compute_ovtest(model, self.ds.df)
+        self.assertAlmostEqual(result["f_stat"], float(ref.fvalue), places=6)
+        self.assertAlmostEqual(result["p_value"], float(ref.pvalue), places=7)
+        self.assertEqual((result["df_num"], result["df_den"]), (ref.df_num, ref.df_denom))
+        legacy = {key: value for key, value in model.items() if key != "fitted_design"}
+        with self.assertRaisesRegex(ValueError, "refit"):
+            compute_ovtest(legacy, self.ds.df)
+
+    def test_reset_without_intercept_matches_reference(self):
+        from engine.diagnostics import compute_ovtest
+        import statsmodels.api as sm
+        from statsmodels.stats.diagnostic import linear_reset
+
+        rng = np.random.default_rng(654)
+        x = np.linspace(2, 5, 80)
+        y = x + x**2 + rng.normal(size=len(x))
+        self.ds.load_dataframe(pd.DataFrame({"y": y, "x": x}))
+        result = self.interp.execute("regress y x, noconstant")
+        self.assertTrue(result.ok, result)
+        diagnostic = compute_ovtest(self.interp.estimates.last_model, self.ds.df)
+        reference = linear_reset(sm.OLS(y, x).fit(), power=4, use_f=True)
+        self.assertAlmostEqual(diagnostic["f_stat"], float(reference.fvalue), places=6)
+
+    def test_iv_cluster_alias_matches_duplicate_column(self):
+        from engine.diagnostics import compute_firststage
+        import statsmodels.api as sm
+
+        self.assertTrue(self.interp.execute(f'use "{AUTO_PATH}"').ok)
+        self.assertTrue(self.interp.execute("generate cluster_copy = rep78").ok)
+        command = "ivregress 2sls price (mpg = weight) rep78, vce(cluster {})"
+        self.assertTrue(self.interp.execute(command.format("cluster_copy")).ok)
+        reference = self.interp.estimates.last_model
+        result = self.interp.execute(command.format("rep78"))
+        self.assertTrue(result.ok, result)
+        shared = self.interp.estimates.last_model
+        for key in ("beta", "vcov"):
+            np.testing.assert_array_equal(reference[key], shared[key])
+        self.assertEqual(shared["n_clusters"], reference["n_clusters"])
+        # A separate cluster column must contribute to first-stage covariance too.
+        sample = self.ds.df.dropna(subset=["price", "mpg", "weight", "rep78"])
+        external = sm.OLS(sample.mpg, sm.add_constant(sample[["weight", "rep78"]])).fit(
+            cov_type="cluster", cov_kwds={"groups": sample.rep78}
+        )
+        stages = compute_firststage(reference, self.ds.df)
+        np.testing.assert_allclose([c["se"] for c in stages[0]["coefs"]],
+                                   external.bse[["weight", "rep78", "const"]], rtol=1e-7)
+        self.assertEqual(stages[0]["df_den"], sample.rep78.nunique() - 1)
+        with self.assertRaisesRegex(ValueError, "refit"):
+            compute_firststage({k: v for k, v in shared.items() if k != "iv_sample"}, self.ds.df)
+
+    def test_postestimation_uses_original_rows_for_restricted_fits(self):
+        self.assertTrue(self.interp.execute(f'use "{AUTO_PATH}"').ok)
+        for fit, commands in [
+            ("regress price mpg weight if mpg > 18", ["estat vif"]),
+            ("ivregress 2sls price (mpg = weight length) rep78 if mpg > 18, vce(cluster rep78)",
+             ["estat firststage", "estat endogenous", "estat overid", "estat weakiv"]),
+        ]:
+            self.assertTrue(self.interp.execute("sort mpg").ok)
+            result = self.interp.execute(fit)
+            self.assertTrue(result.ok, result)
+            before = [self.interp.execute(command) for command in commands]
+            self.assertTrue(self.interp.execute("sort weight").ok)
+            for command, reference in zip(commands, before, strict=True):
+                with self.subTest(command=command):
+                    self.assertTrue(reference.ok, reference)
+                    result = self.interp.execute(command)
+                    self.assertTrue(result.ok, result)
+                    self.assertEqual(result.output, reference.output)
+
     # -----------------------------------------------------------------
     # Item 2: Logit, Probit, Poisson cluster factor G/(G-1) & z inference
     # -----------------------------------------------------------------

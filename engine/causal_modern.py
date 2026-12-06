@@ -9,10 +9,13 @@ Implements:
 4. Weak-instrument diagnostics (Montiel Olea-Pflueger effective F, Anderson-Rubin).
 """
 
+from engine.formatter import display_number
 import numpy as np
 import pandas as pd
 from scipy import stats
 from scipy.optimize import minimize
+
+from engine.diagnostics import iv_diagnostic_sample
 
 
 # =====================================================================
@@ -120,7 +123,7 @@ def compute_csdid(df, depvar, ivar, timevar, gvar, control_type="notyettreated",
                 se_gt = float(np.sqrt(var_treat + var_ctrl))
 
             z_stat = att_gt / se_gt if se_gt > 0 else 0.0
-            p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+            p_val = 2.0 * (stats.norm.sf(np.abs(z_stat)))
             z_crit = stats.norm.ppf(0.975)
 
             gt_results.append({
@@ -163,7 +166,7 @@ def compute_csdid(df, depvar, ivar, timevar, gvar, control_type="notyettreated",
             se_e = float(np.sqrt(np.sum((weights ** 2) * (sub_e['se'] ** 2))))
 
         z_e = att_e / se_e if se_e > 0 else 0.0
-        p_e = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_e)))
+        p_e = 2.0 * (stats.norm.sf(np.abs(z_e)))
         z_crit = stats.norm.ppf(0.975)
 
         event_agg.append({
@@ -197,7 +200,7 @@ def compute_csdid(df, depvar, ivar, timevar, gvar, control_type="notyettreated",
         overall_se = 0.0
 
     z_overall = overall_att / overall_se if overall_se > 0 else 0.0
-    p_overall = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_overall)))
+    p_overall = 2.0 * (stats.norm.sf(np.abs(z_overall)))
     z_crit = stats.norm.ppf(0.975)
 
     # Pre-trend joint test (H0: ATT(e) = 0 for all e < 0) via Callaway & Sant'Anna (2021) Sup-t Multiplier-Bootstrap
@@ -218,7 +221,7 @@ def compute_csdid(df, depvar, ivar, timevar, gvar, control_type="notyettreated",
             inv_sig = np.diag(1.0 / (se_pre_safe ** 2))
             chi2_pre = float(np.sum((att_pre / se_pre_safe) ** 2))
         df_pre = L_pre
-        chi2_asymp_p = float(1.0 - stats.chi2.cdf(chi2_pre, df_pre)) if df_pre > 0 else 1.0
+        chi2_asymp_p = float(stats.chi2.sf(chi2_pre, df_pre)) if df_pre > 0 else 1.0
 
         # Uniform Sup-t Multiplier Bootstrap (Callaway & Sant'Anna 2021, eq 3.12)
         # Avoids finite-sample upward bias from inverting high-dimensional lead covariance
@@ -498,7 +501,7 @@ def compute_event_study(df, depvar, unitvar, timevar, treat_time_var, pre_window
         sub_V = reg_res['vcov'][np.ix_(var_indices, var_indices)]
         try:
             wald_stat = float(sub_b.T @ np.linalg.inv(sub_V) @ sub_b)
-            p_wald = float(1.0 - stats.chi2.cdf(wald_stat, len(pre_leads)))
+            p_wald = float(stats.chi2.sf(wald_stat, len(pre_leads)))
         except Exception:
             wald_stat = 0.0
             p_wald = 1.0
@@ -538,9 +541,7 @@ def compute_weak_iv_diagnostics(iv_result, df):
     if not endog_vars or not instruments:
         eff_f = float(iv_result.get('first_stage', {}).get('f_stat', 0.0))
     else:
-        cols = list(dict.fromkeys(endog_vars + exog_vars + instruments + ([cluster_var] if cluster_var else [])))
-        data_idx = iv_result.get('data_index')
-        data = df.loc[data_idx, cols].dropna() if data_idx is not None else df[cols].dropna()
+        data = iv_diagnostic_sample(iv_result)
         n = len(data)
         q = len(instruments)
 
@@ -755,7 +756,7 @@ def compute_did_multiplegt(df, depvar, unitvar, timevar, treatvar, dynamic=0, pl
 
     se_main = float(np.std(b_did_m)) if len(b_did_m) > 1 else 0.1
     z_main = point_est / se_main if se_main > 0 else 0.0
-    p_main = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_main))))
+    p_main = float(2.0 * (stats.norm.sf(np.abs(z_main))))
     ci_l = point_est - 1.96 * se_main
     ci_u = point_est + 1.96 * se_main
 
@@ -764,7 +765,7 @@ def compute_did_multiplegt(df, depvar, unitvar, timevar, treatvar, dynamic=0, pl
         est_l = point_dyn.get(l, 0.0)
         se_l = float(np.std(b_dyn[l])) if len(b_dyn[l]) > 1 else se_main
         z_l = est_l / se_l if se_l > 0 else 0.0
-        p_l = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_l))))
+        p_l = float(2.0 * (stats.norm.sf(np.abs(z_l))))
         dyn_table.append({
             'horizon': f"Effect_{l}",
             'estimate': est_l,
@@ -780,7 +781,7 @@ def compute_did_multiplegt(df, depvar, unitvar, timevar, treatvar, dynamic=0, pl
         est_p = point_plac.get(p, 0.0)
         se_p = float(np.std(b_plac[p])) if len(b_plac[p]) > 1 else se_main
         z_p = est_p / se_p if se_p > 0 else 0.0
-        p_p = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_p))))
+        p_p = float(2.0 * (stats.norm.sf(np.abs(z_p))))
         plac_table.append({
             'horizon': f"Placebo_{p}",
             'estimate': est_p,
@@ -1003,16 +1004,16 @@ def format_bacondecomp(r):
     lines = [
         "Goodman-Bacon (2021) Difference-in-Differences Decomposition",
         f"Dep. variable: {r['depvar']} | Treatment: {r['treatvar']} | Total Obs: {r['n_obs']:,} | Panels: {r['n_units']:,}",
-        f"Two-Way Fixed Effects Estimate (TWFE) = {r['twfe']:.5f}",
-        f"Weighted Bacon Decomposition Average = {r['weighted_bacon']:.5f}",
+        f"Two-Way Fixed Effects Estimate (TWFE) = {display_number(r['twfe'], '.5f')}",
+        f"Weighted Bacon Decomposition Average = {display_number(r['weighted_bacon'], '.5f')}",
         "-" * 72,
         f"{'Comparison Group':<32} {'Weight':>10} {'Avg. 2x2 DiD':>14} {'Pairs':>10}",
         "-" * 72,
     ]
     for s in r['summary']:
-        lines.append(f"{s['comparison_type']:<32} {s['weight']:>10.4f} {s['avg_estimate']:>14.5f} {s['count']:>10}")
+        lines.append(f"{s['comparison_type']:<32} {display_number(s['weight'], '>10.4f')} {display_number(s['avg_estimate'], '>14.5f')} {s['count']:>10,}")
     lines.append("-" * 72)
-    lines.append(f"{'Total / Weighted Sum':<32} {r['weights_sum']:>10.4f} {r['weighted_bacon']:>14.5f}")
+    lines.append(f"{'Total / Weighted Sum':<32} {display_number(r['weights_sum'], '>10.4f')} {display_number(r['weighted_bacon'], '>14.5f')}")
     lines.append("-" * 72)
     return "\n".join(lines)
 
@@ -1125,7 +1126,7 @@ def compute_drdid(df, depvar, treatvar, timevar, covars=None, unitvar=None, trim
         var_att = float(np.sum(psi ** 2) / (N ** 2))
         se = float(np.sqrt(max(var_att, 1e-12)))
         z_stat = float(att / se) if se > 0 else 0.0
-        p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat))))
+        p_val = float(2.0 * (stats.norm.sf(np.abs(z_stat))))
 
         return {
             "model_type": "drdid",
@@ -1250,7 +1251,7 @@ def compute_drdid(df, depvar, treatvar, timevar, covars=None, unitvar=None, trim
         var_att = float(np.sum(psi ** 2) / (N ** 2))
         se = float(np.sqrt(max(var_att, 1e-12)))
         z_stat = float(att / se) if se > 0 else 0.0
-        p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat))))
+        p_val = float(2.0 * (stats.norm.sf(np.abs(z_stat))))
 
         return {
             "model_type": "drdid",
@@ -1288,7 +1289,7 @@ def format_drdid(r):
         "-" * 78,
         f"{'Parameter':<12} {'Estimate':>12} {'Std. Err.':>12} {'z':>8} {'P>|z|':>8} {'[95% Conf. Interval]':>22}",
         "-" * 78,
-        f"{'ATT':<12} {r['att']:>12.5f} {r['se']:>12.5f} {r['z']:>8.2f} {r['p']:>8.4f} {r['ci_lower']:>10.4f} {r['ci_upper']:>10.4f}",
+        f"{'ATT':<12} {display_number(r['att'], '>12.5f')} {display_number(r['se'], '>12.5f')} {display_number(r['z'], '>8.2f')} {display_number(r['p'], '>8.4f', pvalue=True)} {display_number(r['ci_lower'], '>10.4f')} {display_number(r['ci_upper'], '>10.4f')}",
         "-" * 78,
     ]
     return "\n".join(lines)

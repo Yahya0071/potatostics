@@ -8,6 +8,7 @@ Themes:
 Vector Exports: .pdf, .svg, .eps, and 300/600 DPI .png.
 """
 
+from engine.formatter import display_number
 import matplotlib
 # Use Agg backend when running headless or exporting
 matplotlib.use('Agg')
@@ -96,7 +97,7 @@ def plot_event_study(event_result, theme='aer', save_path=None):
 
     # Pre-trend test annotation
     p_pre = event_result.get('pretrend_p', 1.0)
-    note = f"Pre-trend test p-value = {p_pre:.3f}"
+    note = f"Pre-trend test p-value: {display_number(p_pre, '.3f', pvalue=True)}"
     ax.text(0.03, 0.92, note, transform=ax.transAxes, fontsize=9,
             bbox=dict(boxstyle='round,pad=0.4', facecolor='white', edgecolor='#cccccc', alpha=0.9))
 
@@ -178,7 +179,7 @@ def plot_forest(studies, theme='aer', save_path=None):
     # Heterogeneity: Cochran's Q and I^2
     q_stat = float(np.sum(weights * (thetas - pooled_theta) ** 2))
     df_q = max(1, k - 1)
-    p_q = float(1.0 - stats.chi2.cdf(q_stat, df_q))
+    p_q = float(stats.chi2.sf(q_stat, df_q))
     i_squared = max(0.0, 100.0 * (q_stat - df_q) / q_stat) if q_stat > 0 else 0.0
 
     # Draw null reference line
@@ -220,7 +221,7 @@ def plot_forest(studies, theme='aer', save_path=None):
     ax.set_yticklabels(all_names, fontsize=9.5)
     ax.set_ylim(-1.0, k + 1.0)
 
-    title = f"Meta-Analysis Forest Plot (I-squared = {i_squared:.1f}%, p = {p_q:.3f})"
+    title = f"Meta-Analysis Forest Plot (I-squared = {display_number(i_squared, '.1f')}%, p: {display_number(p_q, '.3f', pvalue=True)})"
     apply_academic_theme(ax, theme=theme, title=title, xlabel="Effect Size and 95% CI")
 
     plt.tight_layout()
@@ -397,7 +398,7 @@ def plot_rd(df, yvar, xvar, cutoff=0.0, bandwidth=None, n_bins=20, p=1, theme='a
     tau = float(model_rd.params['d'])
     se_tau = float(model_rd.bse['d'])
     t_stat = tau / se_tau if se_tau > 0 else 0.0
-    p_val = float(2.0 * (1.0 - stats.norm.cdf(np.abs(t_stat))))
+    p_val = float(2.0 * (stats.norm.sf(np.abs(t_stat))))
     ci_lower = tau - 1.96 * se_tau
     ci_upper = tau + 1.96 * se_tau
 
@@ -429,11 +430,11 @@ def plot_rd(df, yvar, xvar, cutoff=0.0, bandwidth=None, n_bins=20, p=1, theme='a
     ax.fill_between(x_grid_right, pred_right['mean_ci_lower'], pred_right['mean_ci_upper'], color=OKABE_ITO[1], alpha=0.15, zorder=2)
 
     # Annotation badge
-    note = f"RD Jump tau = {tau:.3f} (SE = {se_tau:.3f}, p = {p_val:.3f})\nBandwidth h = {bandwidth:.2f}"
+    note = f"RD Jump tau = {display_number(tau, '.3f')} (SE = {display_number(se_tau, '.3f')}, p: {display_number(p_val, '.3f', pvalue=True)})\nBandwidth h = {display_number(bandwidth, '.2f')}"
     ax.text(0.04, 0.90, note, transform=ax.transAxes, fontsize=8.5,
             bbox=dict(boxstyle='round,pad=0.4', facecolor='white', edgecolor='#cccccc', alpha=0.9))
 
-    title = f"Regression Discontinuity: {yvar} on {xvar} (Cutoff c = {cutoff:0.1f})"
+    title = f"Regression Discontinuity: {yvar} on {xvar} (Cutoff c = {display_number(cutoff, '0.1f')})"
     apply_academic_theme(ax, theme=theme, title=title, xlabel=str(xvar), ylabel=str(yvar))
 
     if save_path and created_fig:

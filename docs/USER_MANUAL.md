@@ -471,6 +471,10 @@ estimates table m1 m2, b(%9.4f) se stats(N r2)
 
 ## 11. Publication Reporting & Academic Graph Studio
 
+Statistical tables group thousands with commas. Values with a magnitude of one million or more are displayed to the nearest whole unit. For example, a standard error of 1402510.1703 appears as **1,402,510**. Small nonzero estimates use scientific notation when ordinary rounding would show zero. A p-value below the displayed precision appears as a bound such as **<0.001**.
+
+To use the underlying model coefficients and standard errors in calculations, export the model table with `esttab using "results.xlsx"`. Excel stores numeric cells, and its number format controls how many decimals you see.
+
 ### Academic Chart Studio
 Potatostics generates publication-quality figures styled after leading journals:
 ```	ext
@@ -525,21 +529,16 @@ bigregress price mpg weight using "huge_dataset.csv", chunksize(100000)
 
 ## 13. Community Package Hub & Authoring Custom Plugins
 
-Potatostics includes a decentralized package ecosystem equivalent to Standard Econometrics's SSC:
+The Package Hub accepts local Python plugins and HTTPS plugin URLs. The default catalog is empty.
 
 ### Installing Community Packages
 ```text
-pkg search did           // Search community packages
-pkg install winsorize    // Install package into plugins directory (disabled by default)
-pkg enable winsorize     // Activate and load package commands
+// With your own mypkg.py in the working directory:
+pkg install mypkg.py     // Install the local file
+pkg enable mypkg         // Activate after reviewing the code
 pkg list                 // List installed packages and status (enabled/disabled)
-pkg disable winsorize    // Deactivate package without uninstalling
-pkg uninstall winsorize  // Remove package
-
-// Syntax aliases are fully supported:
-ssc install bacondecomp
-pkg enable bacondecomp
-net install mypkg, from("https://example.com/mypkg.py")
+pkg disable mypkg        // Deactivate the package
+pkg uninstall mypkg      // Remove the package
 ```
 
 > **Security & Activation Notice**: For security and protection against untrusted code, packages are installed in a disabled state by default. Activate them with `pkg enable <name>` or through the GUI Plugins Manager dialog.

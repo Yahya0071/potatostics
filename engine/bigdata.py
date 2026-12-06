@@ -188,7 +188,7 @@ class StreamingRegressionAccumulator:
         # F-statistic
         if df_m > 0 and sigma2 > 0:
             f_stat = float((ssm / df_m) / sigma2)
-            p_f = float(1.0 - stats.f.cdf(f_stat, df_m, df_r))
+            p_f = float(stats.f.sf(f_stat, df_m, df_r))
         else:
             f_stat = 0.0
             p_f = 1.0
@@ -225,7 +225,7 @@ class StreamingRegressionAccumulator:
 
         se = np.sqrt(np.maximum(0.0, np.diag(vcov)))
         t_vals = np.where(se > 0, np.divide(beta, se, out=np.zeros_like(beta), where=(se > 0)), 0.0)
-        p_vals = 2.0 * (1.0 - stats.t.cdf(np.abs(t_vals), df_r)) if df_r > 0 else np.zeros_like(beta)
+        p_vals = 2.0 * (stats.t.sf(np.abs(t_vals), df_r)) if df_r > 0 else np.zeros_like(beta)
         t_crit = stats.t.ppf(0.975, df_r) if df_r > 0 else 1.96
 
         coefs_list = []

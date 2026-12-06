@@ -134,7 +134,7 @@ def extract_diagnostics_from_text(text: str) -> list[tuple[str, str]]:
     """
     pattern = re.compile(
         r'((?:Number of obs|F\s*\([^)=\n]+\)|Prob\s*>\s*[Ff]|Prob\s*>\s*chi2|Wald chi2\s*\([^)=\n]+\)|R-squared|Adj R-squared|Root MSE|Log likelihood|Pseudo R2|AIC|BIC))\s*=\s*'
-        r'([-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?)',
+        r'([<>]?[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?)',
         re.IGNORECASE
     )
     diagnostics = []

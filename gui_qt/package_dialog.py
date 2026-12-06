@@ -43,10 +43,8 @@ class PackageManagerDialog(QtWidgets.QDialog):
         lbl_banner = QtWidgets.QLabel(
             "<b>What is the Community Package Hub?</b> Add-on statistical commands written in Python that work "
             "just like built-in Potatostics commands.<br>"
-            "<b>How to use in 3 steps:</b> "
-            "<b>1.</b> Pick a package below and click <b>Install</b> &rarr; "
-            "<b>2.</b> <b>Enable</b> it (so it becomes active) &rarr; "
-            "<b>3.</b> Run its command in the <b>Command Bar</b> (e.g. <code>winsorize price, cuts(1 99)</code>)."
+            "Open <b>Installed Plugins</b> to install a Python file, or use "
+            "<b>Create Custom Command</b> to start from a template."
         )
         lbl_banner.setWordWrap(True)
         b_lay.addWidget(lbl_banner)
@@ -89,7 +87,7 @@ class PackageManagerDialog(QtWidgets.QDialog):
 
         search_layout = QtWidgets.QHBoxLayout()
         self.search_input = QtWidgets.QLineEdit()
-        self.search_input.setPlaceholderText("Search packages by name or topic (e.g. winsorize, difference-in-differences)...")
+        self.search_input.setPlaceholderText("Search packages by name or topic")
         self.search_input.textChanged.connect(self._filter_explore)
         btn_search = QtWidgets.QPushButton("Search")
         btn_search.clicked.connect(self._filter_explore)
@@ -607,20 +605,17 @@ def register_plugin(interp):
 
         <h4>Step-by-Step Workflow</h4>
         <ol>
-          <li><b>Explore &amp; Install:</b> Open the <b>Explore Packages</b> tab, click a package (for example <code>winsorize</code>), read <i>When to use</i>, and click <b>Install Selected Package</b>.</li>
-          <li><b>Enable:</b> When asked, click <b>Yes</b> to enable it (or enable/disable it later in <b>Installed Plugins</b>).</li>
-          <li><b>Run It:</b> Click <b>Paste to Command Bar</b> (or type the command yourself) and press <b>Enter</b>.</li>
+          <li>Open <b>Installed Plugins</b>, select <b>Install .py File...</b>, and choose your plugin file.</li>
+          <li>Select the installed plugin, review it with <b>View Code</b>, then click <b>Enable / Disable</b> to activate it.</li>
+          <li>Type the plugin's command and arguments in the Command Bar and press <b>Enter</b>.</li>
         </ol>
 
         <h4>Command-Bar Equivalents (Optional)</h4>
-        <pre>pkg search winsor          // Find packages in the catalog
-pkg install winsorize      // Install safely (disabled by default)
-pkg enable winsorize       // Activate the command
-winsorize price, cuts(1 99)// Run the installed command
+        <pre>plugin new my_stat         // Create a starter plugin template
 pkg list                   // Show installed plugins and status
-pkg disable winsorize      // Deactivate without deleting
-pkg uninstall winsorize    // Remove completely
-plugin new my_stat         // Create a starter plugin template</pre>
+pkg enable my_stat         // Activate the reviewed template
+my_stat price              // Compute the mean on a dataset with a price column
+pkg disable my_stat        // Deactivate the plugin</pre>
 
         <h4>Safety &amp; Trust</h4>
         <p>Plugins run Python code with your user permissions. For safety, <b>new packages are installed disabled by default</b>

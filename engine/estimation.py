@@ -207,7 +207,7 @@ def compute_regression(df, depvar, indepvars, robust=False, vce='ols', cluster_v
 
     # Classical ANOVA F
     f_stat = ms_m / ms_r if ms_r > 0 and df_m > 0 else 0.0
-    prob_f = float(1.0 - stats.f.cdf(f_stat, df_m, df_r)) if df_m > 0 and df_r > 0 else 1.0
+    prob_f = float(stats.f.sf(f_stat, df_m, df_r)) if df_m > 0 and df_r > 0 else 1.0
 
     r2 = max(0.0, min(1.0, ss_m / ss_t)) if ss_t > 0 else 0.0
     adj_r2 = 1.0 - (1.0 - r2) * (df_t / df_r) if df_r > 0 else 0.0
@@ -319,14 +319,14 @@ def compute_regression(df, depvar, indepvars, robust=False, vce='ols', cluster_v
             try:
                 inv_vindep = np.linalg.pinv(vcov_indep)
                 f_stat = float((beta_indep.T @ inv_vindep @ beta_indep) / len(kept_indeps))
-                prob_f = float(1.0 - stats.f.cdf(f_stat, len(kept_indeps), df_vce))
+                prob_f = float(stats.f.sf(f_stat, len(kept_indeps), df_vce))
             except Exception:
                 f_stat = 0.0
                 prob_f = 1.0
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     t_stat = np.where(se > 0, np.divide(beta, se, out=np.zeros_like(beta), where=(se > 0)), 0.0)
-    p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), df_vce))
+    p_val = 2.0 * stats.t.sf(np.abs(t_stat), df_vce)
 
     t_crit = stats.t.ppf(0.975, df_vce)
     ci_lower = beta - t_crit * se
@@ -600,11 +600,11 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     z_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+    p_val = 2.0 * stats.norm.sf(np.abs(z_stat))
     z_crit = stats.norm.ppf(0.975)
     
     lr_chi2 = float(2.0 * (ll - ll_0))
-    prob_chi2 = float(1.0 - stats.chi2.cdf(lr_chi2, k)) if k > 0 else 1.0
+    prob_chi2 = float(stats.chi2.sf(lr_chi2, k)) if k > 0 else 1.0
     pseudo_r2 = float(1.0 - (ll / ll_0)) if ll_0 != 0 else 0.0
     
     coef_table = []
@@ -684,8 +684,8 @@ def compute_ivregress_2sls(df, depvar, exog_vars, endog_vars, instruments, small
     Supports vce: 'unadjusted', 'robust', 'cluster'.
     """
     vce = vce.lower() if vce else 'unadjusted'
-    all_cols = list(set([depvar] + exog_vars + endog_vars + instruments))
-    if vce == 'cluster' and cluster_var:
+    all_cols = list(dict.fromkeys([depvar] + exog_vars + endog_vars + instruments))
+    if vce == 'cluster' and cluster_var and cluster_var not in all_cols:
         all_cols.append(cluster_var)
 
     data = df[all_cols].dropna()
@@ -773,10 +773,10 @@ def compute_ivregress_2sls(df, depvar, exog_vars, endog_vars, instruments, small
     stat_val = np.where(se > 0, beta / se, 0.0)
     
     if small:
-        p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(stat_val), df_vce))
+        p_val = 2.0 * stats.t.sf(np.abs(stat_val), df_vce)
         crit_val = stats.t.ppf(0.975, df_vce)
     else:
-        p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(stat_val)))
+        p_val = 2.0 * stats.norm.sf(np.abs(stat_val))
         crit_val = stats.norm.ppf(0.975)
 
     names = endog_vars + exog_vars + ['_cons']
@@ -822,6 +822,7 @@ def compute_ivregress_2sls(df, depvar, exog_vars, endog_vars, instruments, small
         'vcov': vcov,
         'var_names': names,
         'data_index': data.index,
+        'iv_sample': {name: data[name].to_numpy(copy=True) for name in all_cols},
         'resid': resid,
         'small': small,
         'vce': vce,
@@ -928,7 +929,7 @@ def compute_panel_fe(df, depvar, indepvars, panelvar, timevar=None, vce='classic
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     t_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), df_vce))
+    p_val = 2.0 * stats.t.sf(np.abs(t_stat), df_vce)
     t_crit = stats.t.ppf(0.975, df_vce)
     
     coef_table = []
@@ -960,7 +961,7 @@ def compute_panel_fe(df, depvar, indepvars, panelvar, timevar=None, vce='classic
     cons_var = float((sigma2 / n) + (x_means @ vcov @ x_means if k > 0 else 0.0)) if n > 0 else 0.0
     cons_se = float(np.sqrt(np.maximum(0, cons_var)))
     cons_t = float(cons_est / cons_se) if cons_se > 0 else 0.0
-    cons_p = float(2.0 * (1.0 - stats.t.cdf(np.abs(cons_t), df_vce))) if df_vce > 0 else 0.0
+    cons_p = float(2.0 * stats.t.sf(np.abs(cons_t), df_vce)) if df_vce > 0 else 0.0
     
     coef_table.append({
         'name': '_cons',
@@ -1002,12 +1003,12 @@ def compute_panel_fe(df, depvar, indepvars, panelvar, timevar=None, vce='classic
     # F-test for all u_i = 0
     df_effects = num_entities - 1
     f_effects = float(((ss_pooled - ss_r) / df_effects) / (ss_r / df_r)) if df_effects > 0 and ss_r > 0 else 0.0
-    prob_f_effects = float(1.0 - stats.f.cdf(f_effects, df_effects, df_r)) if df_effects > 0 else 1.0
+    prob_f_effects = float(stats.f.sf(f_effects, df_effects, df_r)) if df_effects > 0 else 1.0
 
     # Overall model F-stat
     if k > 0 and df_vce > 0 and (1.0 - r2_within) > 0:
         f_stat = float((r2_within / k) / ((1.0 - r2_within) / df_vce))
-        prob_f = float(1.0 - stats.f.cdf(f_stat, k, df_vce))
+        prob_f = float(stats.f.sf(f_stat, k, df_vce))
     else:
         f_stat = 0.0
         prob_f = 1.0
@@ -1206,7 +1207,7 @@ def compute_panel_re(data, depvar, indepvars, panelvar, timevar=None, vce='class
 
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     z_stat = np.where(se > 0, beta_re / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.norm.cdf(np.abs(z_stat)))
+    p_val = 2.0 * stats.norm.sf(np.abs(z_stat))
     z_crit = 1.959963984540054
 
     coef_names = list(indepvars) + ['_cons']
@@ -1234,7 +1235,7 @@ def compute_panel_re(data, depvar, indepvars, panelvar, timevar=None, vce='class
     if k > 0:
         inv_V_k = np.linalg.pinv(vcov[:k, :k])
         wald_chi2 = float(beta_re[:k].T @ inv_V_k @ beta_re[:k])
-        prob_chi2 = float(1.0 - stats.chi2.cdf(wald_chi2, k))
+        prob_chi2 = float(stats.chi2.sf(wald_chi2, k))
     else:
         wald_chi2 = 0.0
         prob_chi2 = 1.0
@@ -1565,7 +1566,7 @@ def compute_svy_regression(df, depvar, indepvars, pweight=None, strata=None, psu
         try:
             inv_Vsub = np.linalg.inv(V_sub)
             f_stat = float((b_sub.T @ inv_Vsub @ b_sub) / k)
-            prob_f = float(1.0 - stats.f.cdf(f_stat, k, df_survey))
+            prob_f = float(stats.f.sf(f_stat, k, df_survey))
         except np.linalg.LinAlgError:
             f_stat = 0.0
             prob_f = 1.0
@@ -1575,7 +1576,7 @@ def compute_svy_regression(df, depvar, indepvars, pweight=None, strata=None, psu
 
     se = np.sqrt(np.maximum(0.0, np.diag(vcov)))
     t_stat = np.where(se > 0, beta / se, 0.0)
-    p_val = 2.0 * (1.0 - stats.t.cdf(np.abs(t_stat), df_survey))
+    p_val = 2.0 * stats.t.sf(np.abs(t_stat), df_survey)
     t_crit = stats.t.ppf(0.975, df_survey)
     ci_lower = beta - t_crit * se
     ci_upper = beta + t_crit * se

@@ -22,6 +22,7 @@ Architecture:
 import os
 import re
 import json
+from engine.formatter import display_number, display_pvalue
 
 
 class GoldfishMemoryBuffer:
@@ -236,9 +237,9 @@ class SessionMemoryCopilot:
         if not m:
             return "[Command assistant (rule-based)] No active estimation model found in session memory."
         r2 = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 'N/A')))
-        r2_str = f"{r2:.4f} ({r2*100:.1f}%)" if isinstance(r2, float) else str(r2)
+        r2_str = f"{display_number(r2)} ({r2*100:.1f}%)" if isinstance(r2, float) else str(r2)
         f_val = m.get('f_stat', 'N/A')
-        f_str = f"{f_val:.2f}" if isinstance(f_val, float) else str(f_val)
+        f_str = display_number(f_val, ".2f") if isinstance(f_val, float) else str(f_val)
         n_obs = m.get('n', 'N/A')
         depvar = m.get('depvar', 'outcome')
         return (
@@ -246,7 +247,7 @@ class SessionMemoryCopilot:
             f"- Dependent Variable: {depvar}\n"
             f"- Sample Size: {n_obs:,} observations\n"
             f"- R-squared: {r2_str}\n"
-            f"- F-statistic: {f_str} (p = {m.get('prob_f', m.get('p_f', 0.0)):.4f})"
+            f"- F-statistic: {f_str} ({display_pvalue(m.get('prob_f', m.get('p_f')))})"
         )
 
     def _handle_context_add_option(self, q_lower):
@@ -280,7 +281,7 @@ class SessionMemoryCopilot:
         lines = [
             "[Command assistant (rule-based) Copilot Automated Interpretation]",
             "1. Goodness of Fit:",
-            f"   The model accounts for approximately {r2*100:.1f}% of the variance in {depvar} (R2 = {r2:.4f}, N = {m.get('n', 0):,}).",
+            f"   The model accounts for approximately {r2*100:.1f}% of the variance in {depvar} (R2 = {display_number(r2)}, N = {m.get('n', 0):,}).",
             "2. Coefficient Effects & Significance:"
         ]
         for row in m.get('coefs', []):
@@ -296,7 +297,7 @@ class SessionMemoryCopilot:
             )
             assoc = "is associated with an average increase in" if b > 0 else "is associated with an average decrease in"
             lines.append(
-                f"   • {name} (beta = {b:.4f}, p = {p:.4f}): A 1-unit change in {name} {assoc} {depvar} of {abs(b):.4f} units on average ({sig_text})."
+                f"   • {name} (beta = {display_number(b)}, {display_pvalue(p)}): A 1-unit change in {name} {assoc} {depvar} of {display_number(abs(b))} units on average ({sig_text})."
             )
         lines.append("3. Econometric Considerations: Check for potential omitted variable bias, reverse causality, or measurement error before drawing structural causal conclusions.")
         return "\n".join(lines)

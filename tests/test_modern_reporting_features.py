@@ -59,6 +59,60 @@ class TestModernReportingFeatures(unittest.TestCase):
         df_csv = pd.read_csv("test_outputs/dtable_test.csv")
         self.assertFalse(df_csv.empty)
 
+    def test_numeric_spreadsheet_exports_keep_precision(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from openpyxl import load_workbook
+
+        frame = pd.DataFrame({"x": range(10), "y": [1_000_000.125 * i + i % 3 for i in range(10)]})
+        self.interpreter.dataset.load_dataframe(frame)
+        self.assertTrue(self.interpreter.execute("regress y x").ok)
+        coef = self.interpreter.estimates.last_model["coefs"][0]["coef"]
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            for ext in ("csv", "xlsx"):
+                path = base / f"model.{ext}"
+                result = self.interpreter.execute(f'esttab using "{path.as_posix()}"')
+                self.assertTrue(result.ok, result)
+                if ext == "xlsx":
+                    workbook = load_workbook(path)
+                    cell = workbook.active["B2"]
+                    self.assertEqual(cell.data_type, "n")
+                    self.assertIn("#,##0", cell.number_format)
+                    self.assertAlmostEqual(cell.value, coef, places=7)
+                    workbook.close()
+                else:
+                    table = pd.read_csv(path)
+                    self.assertAlmostEqual(float(table.iloc[0, 1]), coef, places=7)
+            path = base / "summary.xlsx"
+            result = self.interpreter.execute(f'dtable y, export("{path.as_posix()}")')
+            self.assertTrue(result.ok, result)
+            book = load_workbook(path)
+            numbers = [cell.value for row in book.active for cell in row if cell.data_type == "n"]
+            self.assertTrue(any(value is not None and abs(value - frame.y.mean()) < 1e-7 for value in numbers))
+            book.close()
+
+    def test_dtable_nullable_group_exports_blank_statistics(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from openpyxl import load_workbook
+
+        self.dataset.load_dataframe(pd.DataFrame({
+            "x": pd.array([pd.NA] * 3 + list(range(20)), dtype="Int64"),
+            "g": [0] * 3 + [1] * 20,
+        }))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "groups.xlsx"
+            result = self.interpreter.execute(f'dtable x, by(g) export("{path.as_posix()}")')
+            self.assertTrue(result.ok, result)
+            book = load_workbook(path)
+            try:
+                means = next(row for row in book.active.values if row[:2] == ("x", "Mean"))
+                self.assertIsNone(means[2])
+                self.assertEqual(means[3], 9.5)
+            finally:
+                book.close()
+
     def test_02_ologit_and_brant_test(self):
         """ModernReporting: Ordered Logit (ologit) and Brant test of parallel regression (estat brant)."""
         self.interpreter.execute(f'use "{AUTO_PATH}", clear')

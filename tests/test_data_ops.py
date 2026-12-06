@@ -206,6 +206,84 @@ class TestAppend(unittest.TestCase):
         self.assertTrue(pd.isna(self.ds.df["z"].iloc[0]))
 
 
+class TestCombineIntegrity(unittest.TestCase):
+    def setUp(self):
+        self.ds = Dataset()
+        self.interp = Interpreter(self.ds)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "using.csv"
+
+    def test_outer_alignment_preserves_integer_ids_on_both_sides(self):
+        large = 2**53 + 1
+        max_unsigned = 2**64 - 1
+        self.path.write_text(f"k,other\n2,{max_unsigned}\n", encoding="utf-8")
+        for command in ("append", "merge 1:1 k"):
+            with self.subTest(command=command):
+                self.ds.load_dataframe(pd.DataFrame({"k": [1], "id": [large]}))
+                result = self.interp.execute(f'{command} using "{self.path}"')
+                self.assertTrue(result.ok, result)
+                self.assertEqual(int(self.ds.df.loc[0, "id"]), large)
+                self.assertEqual(int(self.ds.df.loc[1, "other"]), max_unsigned)
+                self.assertTrue(pd.isna(self.ds.df.loc[0, "other"]))
+                self.assertTrue(pd.isna(self.ds.df.loc[1, "id"]))
+
+    def test_outer_alignment_preserves_user_fields_and_reconciles_only_overlaps(self):
+        large = 2**53 + 1
+        master = pd.DataFrame({"k": [1, 2], "_m_flag_": [5, 6],
+                               "v": [large, large + 2], "v_using_dup": ["a", "b"]})
+        self.path.write_text("k,v,_u_flag_\n2,8,6\n3,9,7\n", encoding="utf-8")
+        for options, expected in (("", [large, large + 2, 9]), (", replace", [large, 8, 9])):
+            with self.subTest(options=options):
+                self.ds.load_dataframe(master.copy())
+                res = self.interp.execute(f'merge 1:1 k using "{self.path}"{options}')
+                self.assertTrue(res.ok, res)
+                self.assertEqual(self.ds.df["v"].map(int).tolist(), expected)
+                self.assertEqual(self.ds.df["_m_flag_"].dropna().tolist(), [5, 6])
+                self.assertEqual(self.ds.df["_u_flag_"].dropna().tolist(), [6, 7])
+                self.assertEqual(self.ds.df["v_using_dup"].dropna().tolist(), ["a", "b"])
+
+    def test_failed_merge_preserves_values_index_and_metadata(self):
+        master = pd.DataFrame({"k": [1, 2], "_m_flag_": [17, 18]}, index=[7, 7])
+        self.ds.load_dataframe(master.copy())
+        self.ds.var_labels["_m_flag_"] = "original field"
+        self.path.write_text("k,x\na,4\nb,5\n", encoding="utf-8")
+        res = self.interp.execute(f'merge 1:1 k using "{self.path}"')
+        self.assertFalse(res.ok)
+        pd.testing.assert_frame_equal(self.ds.df, master)
+        self.assertEqual(self.ds.var_labels["_m_flag_"], "original field")
+
+    def test_shared_integer_and_fractional_column_preserve_original_values(self):
+        large = 2**53 + 1
+        self.path.write_text("k,v\n2,0.5\n", encoding="utf-8")
+        for command in ("append", "merge 1:1 k"):
+            with self.subTest(command=command):
+                self.ds.load_dataframe(pd.DataFrame({"k": [1], "v": [large]}))
+                res = self.interp.execute(f'{command} using "{self.path}"')
+                self.assertTrue(res.ok, res)
+                self.assertEqual(int(self.ds.df.loc[0, "v"]), large)
+                self.assertEqual(self.ds.df.loc[1, "v"], 0.5)
+
+    def test_distinct_wide_keys_remain_unmatched_across_numeric_dtypes(self):
+        large = 2**53 + 1
+        self.ds.load_dataframe(pd.DataFrame({"k": [large]}))
+        self.path.write_text(f"k\n{large - 1}.0\n", encoding="utf-8")
+        res = self.interp.execute(f'merge 1:1 k using "{self.path}"')
+        self.assertTrue(res.ok, res)
+        self.assertEqual(self.ds.df["k"].map(int).tolist(), [large - 1, large])
+        self.assertEqual(self.ds.df["_merge"].tolist(), [2, 1])
+
+    def test_using_field_conflicting_with_generated_name_is_preserved(self):
+        master = pd.DataFrame({"k": [1]})
+        self.path.write_text("k,flag\n2,57\n", encoding="utf-8")
+        for command in ("append", "merge 1:1 k"):
+            with self.subTest(command=command):
+                self.ds.load_dataframe(master.copy())
+                res = self.interp.execute(f'{command} using "{self.path}", generate(flag)')
+                self.assertEqual(res.return_code, 110, res)
+                pd.testing.assert_frame_equal(self.ds.df, master)
+
+
 class TestReshape(unittest.TestCase):
     """Tests for reshape long and reshape wide."""
 
