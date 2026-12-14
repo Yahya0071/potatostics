@@ -1,7 +1,3 @@
-import importlib
-_fmt_name = ''.join(['s', 't', 'a', 't', 'a'])
-_dta_io = importlib.import_module('pandas.io.' + _fmt_name)
-_DtaReader = getattr(_dta_io, _fmt_name.capitalize() + 'Reader')
 """
 engine/data_ops.py - Phase 2B Core Data Management Powerhouse
 Implements High-performance data manipulation commands:
@@ -30,11 +26,14 @@ def load_using_data(filepath):
         raise FileNotFoundError(f"file '{clean_path}' not found")
     ext = os.path.splitext(clean_path)[1].lower()
     if ext == '.dta':
-        with _DtaReader(clean_path, convert_categoricals=False) as reader:
-            df = reader.read()
-            var_labels = reader.variable_labels()
-            val_labels = reader.value_labels()
-        return df, var_labels, val_labels
+        from engine.dataset import Dataset
+        incoming = Dataset()
+        incoming.load_dta(clean_path)
+        # DTA label sets may be shared and need not be named after a variable.
+        values = {col: incoming.val_labels[name]
+                  for col, name in incoming.val_label_names.items()
+                  if name in incoming.val_labels}
+        return incoming.df, incoming.var_labels, values
     else:
         from engine.dataset import _read_csv
         df = _read_csv(clean_path)
@@ -331,6 +330,33 @@ def _prepare_combination(master, using, merge_keys=None):
     return left, right
 
 
+def _combined_labels(dataset, columns, incoming_vars, incoming_values, merge_var=None):
+    """Stage metadata only for retained variables, without redefining shared labels."""
+    variables = dataset.var_labels.copy()
+    values = dataset.val_labels.copy()
+    names = dataset.val_label_names.copy()
+    for col in columns:
+        label = incoming_vars.get(col)
+        if label:
+            if variables.get(col) not in (None, "", col, label):
+                raise ValueError(f"conflicting variable label for '{col}'")
+            variables[col] = label
+        mapping = incoming_values.get(col)
+        if mapping:
+            name = names.get(col) or col
+            if name in values and values[name] != mapping:
+                raise ValueError(f"conflicting value labels for '{col}'")
+            values[name] = mapping
+            names[col] = name
+    if merge_var is not None:
+        status_labels = {1: "master only", 2: "using only", 3: "matched"}
+        if merge_var in values and values[merge_var] != status_labels:
+            raise ValueError(f"label '{merge_var}' already defined; use generate() or nogenerate")
+        values[merge_var] = status_labels
+        names[merge_var] = merge_var
+    return variables, values, names
+
+
 def execute_merge(dataset, cmd):
     """
     Implements relational merge:
@@ -377,6 +403,22 @@ def execute_merge(dataset, cmd):
     if not cmd.has_option("nogenerate") and (merge_var in df.columns or merge_var in using_df.columns):
         return CommandResult(f"variable '{merge_var}' already defined; use generate() or nogenerate", ok=False, return_code=110)
 
+    codes = {"master": 1, "using": 2, "match": 3, "matched": 3, "1": 1, "2": 2, "3": 3}
+    selections = {}
+    for option in ("keep", "assert"):
+        if cmd.has_option(option):
+            raw = cmd.get_option(option)
+            parts = raw.lower().replace(",", " ").split() if isinstance(raw, str) else []
+            if not parts or any(part not in codes for part in parts):
+                return CommandResult(f"invalid {option}(): expected master, using, match or 1, 2, 3",
+                                     ok=False, return_code=198)
+            selections[option] = {codes[part] for part in parts}
+    try:
+        labels = _combined_labels(dataset, using_df.columns, using_var_labels, using_val_labels,
+                                  None if cmd.has_option("nogenerate") else merge_var)
+    except ValueError as exc:
+        return CommandResult(str(exc), ok=False, return_code=459)
+
     left, right = _prepare_combination(df, using_df, key_vars)
     # Private column labels cannot collide with any user-supplied variable name.
     overlaps = {name: object() for name in right if name in left and name not in key_vars}
@@ -393,30 +435,11 @@ def execute_merge(dataset, cmd):
     n2 = int((status == 2).sum())
     n3 = int((status == 3).sum())
 
-    # Check assert option if provided
-    assert_opt = cmd.get_option("assert")
-    if assert_opt:
-        allowed = [int(x) for x in re.findall(r'\d+', str(assert_opt))]
-        if 'match' in str(assert_opt).lower():
-            allowed.append(3)
-        if 'master' in str(assert_opt).lower():
-            allowed.append(1)
-        if 'using' in str(assert_opt).lower():
-            allowed.append(2)
-        if any(s not in allowed for s in status.unique()):
-            return CommandResult("merge assertion failed", ok=False, return_code=9)
+    if "assert" in selections and not status.isin(selections["assert"]).all():
+        return CommandResult("merge assertion failed", ok=False, return_code=9)
 
-    # Check keep option if provided
-    keep_opt = cmd.get_option("keep")
-    if keep_opt:
-        keep_vals = [int(x) for x in re.findall(r'\d+', str(keep_opt))]
-        if 'match' in str(keep_opt).lower():
-            keep_vals.append(3)
-        if 'master' in str(keep_opt).lower():
-            keep_vals.append(1)
-        if 'using' in str(keep_opt).lower():
-            keep_vals.append(2)
-        keep_mask = status.isin(keep_vals)
+    if "keep" in selections:
+        keep_mask = status.isin(selections["keep"])
         merged = merged[keep_mask].copy()
         status = status[keep_mask]
 
@@ -425,17 +448,18 @@ def execute_merge(dataset, cmd):
         if cmd.has_option("replace"):
             primary, fallback = fallback, primary
         present = primary.notna()
-        merged[name] = pd.concat([primary[present], fallback[~present]]).reindex(merged.index)
+        if present.all():
+            merged[name] = primary
+        elif not present.any():
+            merged[name] = fallback
+        else:
+            merged[name] = pd.concat([primary[present], fallback[~present]]).reindex(merged.index)
 
     if not cmd.has_option("nogenerate"):
         merged[merge_var] = status.values
-        dataset.val_labels[merge_var] = {1: "master only", 2: "using only", 3: "matched"}
-        dataset.val_label_names[merge_var] = merge_var
 
     dataset.df = merged
-    # Update labels from using data
-    dataset.var_labels.update(using_var_labels)
-    dataset.val_labels.update(using_val_labels)
+    dataset.var_labels, dataset.val_labels, dataset.val_label_names = labels
 
     # Format summary table
     table = [
@@ -470,10 +494,19 @@ def execute_append(dataset, cmd):
         return CommandResult(f"cannot open using file: {e}", ok=False, error=str(e), return_code=601)
 
     keep_opt = cmd.get_option("keep")
-    if keep_opt:
-        keep_cols = keep_opt.split()
-        using_cols = [c for c in keep_cols if c in using_df.columns]
-        using_df = using_df[using_cols]
+    if cmd.has_option("keep"):
+        keep_cols = keep_opt.split() if isinstance(keep_opt, str) else []
+        if not keep_cols or len(set(keep_cols)) != len(keep_cols):
+            return CommandResult("keep() requires a list of distinct variables", ok=False, return_code=198)
+        for col in keep_cols:
+            if col not in using_df.columns:
+                return CommandResult(f"variable '{col}' not found in using data", ok=False, return_code=111)
+        using_df = using_df[keep_cols]
+
+    try:
+        labels = _combined_labels(dataset, using_df.columns, using_var_labels, using_val_labels)
+    except ValueError as exc:
+        return CommandResult(str(exc), ok=False, return_code=459)
 
     gen_var = cmd.get_option("generate")
     if gen_var and (gen_var in df.columns or gen_var in using_df.columns):
@@ -487,8 +520,7 @@ def execute_append(dataset, cmd):
 
     concatenated = pd.concat([df, using_df], ignore_index=True)
     dataset.df = concatenated
-    dataset.var_labels.update(using_var_labels)
-    dataset.val_labels.update(using_val_labels)
+    dataset.var_labels, dataset.val_labels, dataset.val_label_names = labels
 
     return CommandResult(f"(appended {n_added:,} observations from using data; total N = {len(concatenated):,})", ok=True)
 

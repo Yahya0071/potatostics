@@ -737,11 +737,11 @@ class Interpreter:
         if vce_val:
             vce_str = str(vce_val).strip()
             vce_lower = vce_str.lower()
-            if vce_lower.startswith("cluster"):
+            if vce_lower.split()[0] == "cluster":
                 parts = vce_str.split(None, 1)
                 c_var = parts[1].strip("()") if len(parts) > 1 else None
                 return "cluster", c_var
-            elif vce_lower.startswith("spatial") or vce_lower.startswith("conley"):
+            elif re.match(r"^(spatial|conley)(?:\s|,|$)", vce_lower):
                 return "spatial", None
             return vce_lower, None
         if cmd.has_option("robust"):
@@ -779,6 +779,14 @@ class Interpreter:
     def _cmd_regress(self, cmd):
         if cmd.using_file:
             return self._cmd_bigregress(cmd)
+
+        for name, value in cmd.options.items():
+            if name == "vce" and isinstance(value, str) and value.strip():
+                continue
+            if name not in {"robust", "noc", "noconstant"} or value is not True:
+                return CommandResult(f"unsupported regress option: {name}", ok=False, return_code=198)
+        if cmd.has_option("robust") and cmd.has_option("vce"):
+            return CommandResult("specify either robust or vce()", ok=False, return_code=198)
 
         if self.dataset.is_empty:
             return CommandResult("no dataset in memory", ok=False, return_code=111)
@@ -859,6 +867,14 @@ class Interpreter:
             return CommandResult(out_msg, ok=False, error=str(e), return_code=rc)
 
     def _cmd_bigregress(self, cmd):
+        for name, value in cmd.options.items():
+            if name in {"hc1", "robust"} and value is True:
+                continue
+            if name in {"chunksize", "vce"} and isinstance(value, str) and value.strip():
+                continue
+            return CommandResult(f"unsupported bigregress option: {name}", ok=False, return_code=198)
+        if cmd.has_option("vce") and (cmd.has_option("robust") or cmd.has_option("hc1")):
+            return CommandResult("specify only one variance estimator", ok=False, return_code=198)
         tokens = cmd.body.split()
         if not tokens:
             return CommandResult("syntax: bigregress depvar [indepvars] [using file] [, chunksize(#) robust]", ok=False, return_code=198)
@@ -878,11 +894,15 @@ class Interpreter:
         vce_type, _ = self._parse_vce_option(cmd)
         if cmd.has_option("robust") or cmd.has_option("hc1"):
             vce_type = "robust"
+        if vce_type not in {"classical", "ols", "robust", "hc1", "white"}:
+            return CommandResult("unsupported bigregress variance estimator", ok=False, return_code=198)
 
         try:
             chunk_size = int(cmd.get_option("chunksize", 100000))
+            if chunk_size < 1:
+                raise ValueError
         except ValueError:
-            chunk_size = 100000
+            return CommandResult("chunksize() requires a positive integer", ok=False, return_code=198)
 
         try:
             r = compute_streaming_ols(source, depvar, indepvars, vce=vce_type, chunk_size=chunk_size, is_cancelled=self.check_cancelled)
@@ -1401,10 +1421,23 @@ class Interpreter:
             if factors:
                 pred[work_df[list(factors)].isna().any(axis=1).to_numpy()] = np.nan
 
-            # Assign only where mask is True
-            if newvar not in target_df.columns:
-                target_df[newvar] = np.nan
-            target_df.loc[mask, newvar] = pred[mask] if isinstance(pred, np.ndarray) else pred
+            # Stage positional writes. Float promotion can round excluded integers.
+            selected = np.asarray(mask, dtype=bool)
+            if newvar not in target_df.columns or selected.all():
+                result = np.full(len(target_df), np.nan)
+            elif not selected.any():
+                return CommandResult("(0 observations changed)", ok=True)
+            else:
+                original = target_df[newvar]
+                dtype = original.dtype
+                as_float = pd.api.types.is_float_dtype(dtype)
+                if pd.api.types.is_integer_dtype(dtype):
+                    excluded = original.iloc[~selected].dropna()
+                    as_float = not ((excluded > 2**53) | (excluded < -(2**53))).any()
+                result = original.to_numpy(dtype=float if as_float else object, copy=True,
+                                           **({"na_value": np.nan} if as_float else {}))
+            result[selected] = np.asarray(pred)[selected]
+            target_df[newvar] = result
             return CommandResult(f"(prediction variable '{newvar}' created)", ok=True)
         except Exception as e:
             return CommandResult(f"predict error: {e}", ok=False, error=str(e), return_code=198)
@@ -2415,9 +2448,22 @@ class Interpreter:
         except Exception as e:
             return CommandResult(f"replace error: {e}", ok=False, return_code=198)
 
+    def _validate_selection(self, cmd):
+        names = cmd.body.split()
+        if cmd.options or cmd.using_file or (names and (cmd.if_expr or cmd.in_range)):
+            return CommandResult("specify a varlist or observation qualifiers only", ok=False, return_code=198)
+        if len(set(names)) != len(names):
+            return CommandResult("duplicate variable in varlist", ok=False, return_code=198)
+        for name in names:
+            if name not in self.dataset.df.columns:
+                return CommandResult(f"variable '{name}' not found", ok=False, return_code=111)
+
     def _cmd_drop(self, cmd):
         if self.dataset.is_empty:
             return CommandResult("no dataset in memory", ok=False, return_code=111)
+        error = self._validate_selection(cmd)
+        if error is not None:
+            return error
         if cmd.if_expr or cmd.in_range:
             mask, _ = self.filter_data(cmd)
             n_dropped = int(mask.sum())
@@ -2427,13 +2473,15 @@ class Interpreter:
             vars_to_drop = cmd.body.split()
             if not vars_to_drop:
                 return CommandResult("syntax: drop varlist OR drop if exp OR drop in range", ok=False, return_code=198)
-            found = [v for v in vars_to_drop if v in self.dataset.df.columns]
-            self.dataset.df.drop(columns=found, inplace=True)
-            return CommandResult(f"(dropped {len(found)} variables)", ok=True)
+            self.dataset.df.drop(columns=vars_to_drop, inplace=True)
+            return CommandResult(f"(dropped {len(vars_to_drop)} variables)", ok=True)
 
     def _cmd_keep(self, cmd):
         if self.dataset.is_empty:
             return CommandResult("no dataset in memory", ok=False, return_code=111)
+        error = self._validate_selection(cmd)
+        if error is not None:
+            return error
         if cmd.if_expr or cmd.in_range:
             mask, _ = self.filter_data(cmd)
             n_dropped = len(self.dataset.df) - int(mask.sum())
@@ -2443,19 +2491,20 @@ class Interpreter:
             vars_to_keep = cmd.body.split()
             if not vars_to_keep:
                 return CommandResult("syntax: keep varlist OR keep if exp OR keep in range", ok=False, return_code=198)
-            found = [v for v in vars_to_keep if v in self.dataset.df.columns]
-            self.dataset.df = self.dataset.df[found]
-            return CommandResult(f"(kept {len(found)} variables)", ok=True)
+            self.dataset.df = self.dataset.df[vars_to_keep]
+            return CommandResult(f"(kept {len(vars_to_keep)} variables)", ok=True)
 
     def _cmd_rename(self, cmd):
         if self.dataset.is_empty:
             return CommandResult("no dataset in memory", ok=False, return_code=111)
         tokens = cmd.body.split()
-        if len(tokens) < 2:
+        if len(tokens) != 2 or cmd.options or cmd.if_expr or cmd.in_range or cmd.using_file:
             return CommandResult("syntax: rename oldvar newvar", ok=False, return_code=198)
         old, new = tokens[0], tokens[1]
         if old not in self.dataset.df.columns:
             return CommandResult(f"variable '{old}' not found", ok=False, return_code=111)
+        if new in self.dataset.df.columns:
+            return CommandResult(f"variable '{new}' already defined", ok=False, return_code=110)
         self.dataset.df.rename(columns={old: new}, inplace=True)
         if old in self.dataset.var_labels:
             self.dataset.var_labels[new] = self.dataset.var_labels.pop(old)

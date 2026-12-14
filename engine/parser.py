@@ -138,7 +138,7 @@ def split_top_level(text, delimiter=','):
     return text.strip(), ""
 
 
-def parse_options(options_str):
+def parse_options(options_str, *, strict=False):
     """
     Parses an options string into a dictionary supporting:
     - boolean flags: robust, clear, replace, detail
@@ -164,7 +164,11 @@ def parse_options(options_str):
         while i < n and (options_str[i].isalnum() or options_str[i] in ('_', '-')):
             i += 1
         opt_name = options_str[name_start:i].lower()
+        if strict and opt_name in opts:
+            raise ValueError(f"duplicate option: {opt_name}")
         if not opt_name:
+            if strict:
+                raise ValueError(f"unexpected character in options: {options_str[i]}")
             i += 1
             continue
 
@@ -183,6 +187,8 @@ def parse_options(options_str):
                 elif options_str[i] == ')':
                     paren_depth -= 1
                 i += 1
+            if strict and paren_depth:
+                raise ValueError(f"missing closing parenthesis for {opt_name}")
             arg_end = i - 1 if paren_depth == 0 else i
             arg_val = options_str[arg_start:arg_end].strip()
             opts[opt_name] = arg_val
@@ -254,7 +260,8 @@ def parse_command_line(cmd_line):
 
     # 1. Separate options from command body at top-level comma
     head, options_part = split_top_level(cmd_line, ',')
-    options = parse_options(options_part)
+    options = parse_options(options_part, strict=bool(
+        re.match(r"^(?:reg|regress|bigregress|merge|append)\b", head, re.I)))
 
     # 2. Tokenize outside quotes to isolate verb, using, if, in
     in_single = False

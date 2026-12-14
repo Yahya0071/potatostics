@@ -2,7 +2,7 @@ r"""
 engine/exporters.py - Multi-Model Academic Exporter (esttab)
 Supports:
 1. Side-by-side multi-model regression tables with significance stars.
-2. Formats standard errors in parentheses or t-statistics.
+2. Formats standard errors in parentheses when inference is valid.
 3. Summary rows: Observations, R-squared, Adjusted R-squared, F-statistic, etc.
 4. Native LaTeX booktabs export (\toprule, \midrule, \bottomrule).
 5. Native Word (.docx) table export via python-docx.
@@ -75,57 +75,84 @@ class ModelTableExporter:
             all_vars.append('_cons')
         return all_vars
 
+    def _coefficient_rows(self):
+        """Expose only usable inference, leaving the stored fits untouched."""
+        columns = [{r["name"]: r for r in m.get("coefs", [])} for m in self.models.values()]
+        for name in self._get_unique_vars():
+            cells = []
+            for model, column in zip(self.models.values(), columns):
+                row = column.get(name, column.get("Intercept") if name == "_cons" else None)
+                if row is None:
+                    cells.append((None, None, None))
+                elif not model.get("converged", True):
+                    cells.append((row["coef"], None, None))
+                else:
+                    cells.append((row["coef"], row.get("se"), row.get("p")))
+            yield name, cells
+
+    def _display_rows(self, *, latex=False):
+        for name, cells in self._coefficient_rows():
+            coefficients, errors = [], []
+            for b, se, p in cells:
+                stars = ""
+                if p is not None and 0 <= p < 0.1:
+                    stars = "***" if p < 0.01 else "**" if p < 0.05 else "*"
+                    if latex:
+                        stars = r"\textsuperscript{" + stars + "}"
+                coefficients.append("" if b is None else display_number(b) + stars)
+                errors.append("" if se is None else f"({display_number(se)})")
+            yield name, coefficients, errors
+
+    def _fit_rows(self):
+        models = self.models.values()
+        for key, label in (("r2", "R-squared"), ("pseudo_r2", "Pseudo R-squared"),
+                           ("r2_within", "Within R-squared")):
+            # reghdfe also exposes its within fit under the generic r2 alias.
+            values = [None if key == "r2" and "r2_within" in m else m.get(key) for m in models]
+            if any(value is not None for value in values):
+                yield [label, *values]
+        if any(not m.get("converged", True) for m in models):
+            warning = "Did not converge (invalid inference)"
+            yield ["Inference", *(None if m.get("converged", True) else warning for m in models)]
+
+    def _display_fit_rows(self):
+        for label, *values in self._fit_rows():
+            yield label, ["" if v is None else v if isinstance(v, str) else display_number(v)
+                          for v in values]
+
+    def _show_legend(self):
+        return any(m.get("converged", True) for m in self.models.values())
+
     def to_ascii_text(self):
         """Generates monospace text comparison table."""
         if not self.models:
             return "no estimation models available to compare"
 
-        all_vars = self._get_unique_vars()
-        col_w = 16
-        lines = []
+        body = list(self._display_rows())
+        summary = list(self._display_fit_rows())
+        label_w = max([14] + [len(row[0]) for row in body + summary])
+        col_w = max(16, *(len(name) for name in self.models),
+                    *(len(v) for _, values in summary for v in values),
+                    *(len(v) for _, coefs, errors in body for v in coefs + errors))
+        divider = "-" * (label_w + 1) + "+" + "-" * ((col_w + 1) * len(self.models))
 
-        header = f"{'Variable':<14} | " + " ".join(f"{name:^{col_w}}" for name in self.models.keys())
-        lines.append(header)
-        lines.append("-" * 15 + "+" + "-" * (col_w * len(self.models) + len(self.models)))
+        def line(label, values):
+            return f"{label:<{label_w}} | " + " ".join(f"{v:^{col_w}}" for v in values)
 
-        for v in all_vars:
-            coef_strs = []
-            se_strs = []
-            for m in self.models.values():
-                coef_dict = {r['name']: r for r in m.get('coefs', [])}
-                if v in coef_dict:
-                    row = coef_dict[v]
-                    b = row['coef']
-                    p = row.get('p', 1.0)
-                    se = row.get('se', 0.0)
-                    stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    coef_strs.append(f"{display_number(b, '10.4f')}{stars:<3}")
-                    se_strs.append(f"({display_number(se, '10.4f')})   ")
-                else:
-                    coef_strs.append(f"{'':^{col_w}}")
-                    se_strs.append(f"{'':^{col_w}}")
-            lines.append(f"{v:<14} | " + " ".join(f"{s:^{col_w}}" for s in coef_strs))
-            lines.append(f"{'':<14} | " + " ".join(f"{s:^{col_w}}" for s in se_strs))
-
-        lines.append("-" * 15 + "+" + "-" * (col_w * len(self.models) + len(self.models)))
-
-        # Summary statistics
-        obs_strs = [f"{m.get('n', 0):^{col_w},}" for m in self.models.values()]
-        lines.append(f"{'Observations':<14} | " + " ".join(obs_strs))
-
-        r2_strs = []
-        for m in self.models.values():
-            r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r2_strs.append(f"{display_number(r2_val):^{col_w}}")
-        lines.append(f"{'R-squared':<14} | " + " ".join(r2_strs))
-
-        lines.append("-" * 15 + "+" + "-" * (col_w * len(self.models) + len(self.models)))
-        lines.append("* p<0.10, ** p<0.05, *** p<0.01; standard errors in parentheses")
+        lines = [line("Variable", self.models), divider]
+        for name, coefficients, errors in body:
+            lines.append(line(name, coefficients))
+            lines.append(line("", errors))
+        lines.append(divider)
+        lines.append(line("Observations", (f"{m.get('n', 0):,}" for m in self.models.values())))
+        lines.extend(line(label, values) for label, values in summary)
+        lines.append(divider)
+        if self._show_legend():
+            lines.append("* p<0.10, ** p<0.05, *** p<0.01; standard errors in parentheses")
         return "\n".join(lines)
 
     def to_latex_booktabs(self, title="Regression Results", label="tab:regression"):
         """Generates production-grade LaTeX table with booktabs formatting."""
-        all_vars = self._get_unique_vars()
         n_models = len(self.models)
         align = "l" + "c" * n_models
 
@@ -145,44 +172,27 @@ class ModelTableExporter:
         lines.append("\\midrule")
 
         # Coefficients and standard errors
-        for v in all_vars:
-            v_disp = v.replace("_", "\\_")
-            c_line = [v_disp]
-            s_line = [" "]
-            for m in self.models.values():
-                coef_dict = {r['name']: r for r in m.get('coefs', [])}
-                if v in coef_dict:
-                    row = coef_dict[v]
-                    b = row['coef']
-                    p = row.get('p', 1.0)
-                    se = row.get('se', 0.0)
-                    stars = "^{***}" if p < 0.01 else ("^{**}" if p < 0.05 else ("^{*}" if p < 0.10 else ""))
-                    c_line.append(f"{display_number(b)}{stars}")
-                    s_line.append(f"({display_number(se)})")
-                else:
-                    c_line.append(" ")
-                    s_line.append(" ")
+        for v, coefficients, errors in self._display_rows(latex=True):
+            c_line = [v.replace("_", "\\_"), *coefficients]
+            s_line = [" ", *errors]
             lines.append(" & ".join(c_line) + " \\\\")
             lines.append(" & ".join(s_line) + " \\\\[0.4ex]")
 
         lines.append("\\midrule")
         lines.append("Observations & " + " & ".join(f"{m.get('n', 0):,}" for m in self.models.values()) + " \\\\")
 
-        r2_vals = []
-        for m in self.models.values():
-            r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            r2_vals.append(f"{display_number(r2_val)}")
-        lines.append("R-squared & " + " & ".join(r2_vals) + " \\\\")
+        for stat, values in self._display_fit_rows():
+            lines.append(" & ".join([stat, *values]) + " \\\\")
 
         lines.append("\\bottomrule")
-        lines.append(f"\\multicolumn{{{n_models + 1}}}{{l}}{{\\footnotesize * p$<$0.10, ** p$<$0.05, *** p$<$0.01. Standard errors in parentheses.}}")
+        if self._show_legend():
+            lines.append(f"\\multicolumn{{{n_models + 1}}}{{l}}{{\\footnotesize * p$<$0.10, ** p$<$0.05, *** p$<$0.01. Standard errors in parentheses.}}")
         lines.append("\\end{tabular}")
         lines.append("\\end{table}")
         return "\n".join(lines)
 
     def to_html(self, title="Regression Results"):
         """Generates clean HTML table with modern CSS styling."""
-        all_vars = self._get_unique_vars()
         lines = [
             "<style>",
             "table.potatostics-table { border-collapse: collapse; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; margin: 16px 0; width: 100%; }",
@@ -200,30 +210,18 @@ class ModelTableExporter:
             "<tbody>"
         ]
 
-        for v in all_vars:
-            c_row = [f"<td><strong>{v}</strong></td>"]
-            s_row = ["<td></td>"]
-            for m in self.models.values():
-                coef_dict = {r['name']: r for r in m.get('coefs', [])}
-                if v in coef_dict:
-                    row = coef_dict[v]
-                    b = row['coef']
-                    p = row.get('p', 1.0)
-                    se = row.get('se', 0.0)
-                    stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    c_row.append(f"<td>{display_number(b)}{stars}</td>")
-                    s_row.append(f"<td>({display_number(se)})</td>")
-                else:
-                    c_row.append("<td></td>")
-                    s_row.append("<td></td>")
+        for v, coefficients, errors in self._display_rows():
+            c_row = [f"<td><strong>{v}</strong></td>", *(f"<td>{x}</td>" for x in coefficients)]
+            s_row = ["<td></td>", *(f"<td>{x}</td>" for x in errors)]
             lines.append("<tr>" + "".join(c_row) + "</tr>")
             lines.append("<tr class='se-row'>" + "".join(s_row) + "</tr>")
 
         lines.append("<tr class='mid-sep'><td>Observations</td>" + "".join(f"<td>{m.get('n', 0):,}</td>" for m in self.models.values()) + "</tr>")
-        r2_vals = [f"<td>{display_number(m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0))))}</td>" for m in self.models.values()]
-        lines.append("<tr><td>R-squared</td>" + "".join(r2_vals) + "</tr>")
+        for stat, values in self._display_fit_rows():
+            lines.append(f"<tr><td>{stat}</td>" + "".join(f"<td>{x}</td>" for x in values) + "</tr>")
         lines.append("</tbody>")
-        lines.append(f"<tfoot><tr><td colspan='{len(self.models)+1}' style='text-align:left; font-size:12px; color:#666;'>* p&lt;0.10, ** p&lt;0.05, *** p&lt;0.01; standard errors in parentheses</td></tr></tfoot>")
+        if self._show_legend():
+            lines.append(f"<tfoot><tr><td colspan='{len(self.models)+1}' style='text-align:left; font-size:12px; color:#666;'>* p&lt;0.10, ** p&lt;0.05, *** p&lt;0.01; standard errors in parentheses</td></tr></tfoot>")
         lines.append("</table>")
         return "\n".join(lines)
 
@@ -239,7 +237,6 @@ class ModelTableExporter:
         doc = docx.Document()
         doc.add_heading(title, level=2)
 
-        all_vars = self._get_unique_vars()
         n_cols = len(self.models) + 1
         table = doc.add_table(rows=1, cols=n_cols)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -252,25 +249,13 @@ class ModelTableExporter:
             hdr_cells[i].text = str(m_name)
 
         # Coefficient rows
-        for v in all_vars:
+        for v, coefficients, errors in self._display_rows():
             row_c = table.add_row().cells
             row_s = table.add_row().cells
             row_c[0].text = v
-            row_s[0].text = ""
-
-            for i, m in enumerate(self.models.values(), 1):
-                coef_dict = {r['name']: r for r in m.get('coefs', [])}
-                if v in coef_dict:
-                    r = coef_dict[v]
-                    b = r['coef']
-                    p = r.get('p', 1.0)
-                    se = r.get('se', 0.0)
-                    stars = "***" if p < 0.01 else ("**" if p < 0.05 else ("*" if p < 0.10 else ""))
-                    row_c[i].text = f"{display_number(b)}{stars}"
-                    row_s[i].text = f"({display_number(se)})"
-                else:
-                    row_c[i].text = ""
-                    row_s[i].text = ""
+            for i, (b, se) in enumerate(zip(coefficients, errors), 1):
+                row_c[i].text = b
+                row_s[i].text = se
 
         # Summary rows
         row_n = table.add_row().cells
@@ -278,29 +263,29 @@ class ModelTableExporter:
         for i, m in enumerate(self.models.values(), 1):
             row_n[i].text = f"{m.get('n', 0):,}"
 
-        row_r2 = table.add_row().cells
-        row_r2[0].text = "R-squared"
-        for i, m in enumerate(self.models.values(), 1):
-            r2_val = m.get('r2', m.get('pseudo_r2', m.get('r2_within', 0.0)))
-            row_r2[i].text = f"{display_number(r2_val)}"
+        for stat, values in self._display_fit_rows():
+            row = table.add_row().cells
+            row[0].text = stat
+            for i, value in enumerate(values, 1):
+                row[i].text = value
 
-        p_note = doc.add_paragraph("* p<0.10, ** p<0.05, *** p<0.01. Standard errors in parentheses.")
-        p_note.runs[0].font.size = Pt(9)
-        p_note.runs[0].font.italic = True
+        if self._show_legend():
+            p_note = doc.add_paragraph("* p<0.10, ** p<0.05, *** p<0.01. Standard errors in parentheses.")
+            p_note.runs[0].font.size = Pt(9)
+            p_note.runs[0].font.italic = True
 
         doc.save(filepath)
         return f"(Word table exported to {filepath})"
 
     def _numeric_rows(self):
         yield ["Variable", *self.models]
-        model_coefs = [{r["name"]: r for r in model.get("coefs", [])} for model in self.models.values()]
-        for name in self._get_unique_vars():
-            results = [coefs.get(name, coefs.get("Intercept") if name == "_cons" else None) for coefs in model_coefs]
-            yield [name, *(r["coef"] if r else None for r in results)]
-            yield ["Std. err.", *(r.get("se") if r else None for r in results)]
-            yield ["p-value", *(r.get("p") if r else None for r in results)]
+        for name, cells in self._coefficient_rows():
+            coefficients, errors, p_values = zip(*cells)
+            yield [name, *coefficients]
+            yield ["Std. err.", *errors]
+            yield ["p-value", *p_values]
         yield ["Observations", *(m.get("n") for m in self.models.values())]
-        yield ["R-squared", *(m.get("r2", m.get("pseudo_r2", m.get("r2_within"))) for m in self.models.values())]
+        yield from self._fit_rows()
 
     def to_csv(self, filepath):
         _write_table_rows(filepath, self._numeric_rows())

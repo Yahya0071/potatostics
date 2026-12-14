@@ -384,14 +384,16 @@ class VirtualPandasModel(QtCore.QAbstractTableModel):
             label_dict = (self.dataset.val_labels.get(lbl_name) if lbl_name else None) or (self.dataset.val_labels.get(col_name) if hasattr(self.dataset, 'val_labels') else None)
             if label_dict:
                 try:
-                    int_key = int(val)
-                    if int_key in label_dict:
-                        return f"{label_dict[int_key]}"
+                    key = val.item() if isinstance(val, np.generic) else val
+                    if key in label_dict:
+                        return str(label_dict[key])
                 except (ValueError, TypeError):
                     pass
 
             # Numeric formatting
             if isinstance(val, (float, np.floating)):
+                if 0 < abs(val) < 0.0001:
+                    return f"{val:.6g}"
                 return f"{val:.4f}".rstrip('0').rstrip('.') if not float(val).is_integer() else f"{int(val)}"
             return str(val)
 

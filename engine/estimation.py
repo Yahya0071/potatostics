@@ -148,6 +148,11 @@ def compute_regression(df, depvar, indepvars, robust=False, vce='ols', cluster_v
         raise ValueError(f"Insufficient observations ({n}) for {k} regressors.")
 
     y = data[depvar].to_numpy(dtype=float)
+    # A constant outcome with an intercept (or all zeros without one)
+    # leaves no total sum of squares for fit statistics or inference.
+    if (has_const or y[0] == 0) and np.all(y == y[0]):
+        raise ValueError(f"Dependent variable '{depvar}' is constant on the estimation sample. "
+                         "Regression inference is undefined.")
     X_raw = data[indepvars].to_numpy(dtype=float) if k > 0 else np.empty((n, 0))
     
     if has_const:

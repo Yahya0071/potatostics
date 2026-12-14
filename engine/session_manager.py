@@ -131,6 +131,40 @@ def _atomic_session_archive(filepath):
         os.replace(staged, filepath)
 
 
+def _encode_mixed_numbers(frame):
+    """Avoid implicit float promotion of object columns in Parquet and CSV."""
+    encoded = frame.copy(deep=False)
+    columns = []
+    for name in frame.select_dtypes(include="object"):
+        series = frame[name]
+        kind = pd.api.types.infer_dtype(series, skipna=True)
+        if kind not in {"integer", "mixed-integer-float"}:
+            continue
+        columns.append(name)
+        encoded[name] = [
+            "missing" if v is pd.NA else "none" if v is None else
+            f"i{int(v)}" if isinstance(v, (int, np.integer)) else "f" + float(v).hex()
+            for v in series
+        ]
+    return encoded, columns
+
+
+def _restore_mixed_numbers(frame, manifest):
+    def parse(value):
+        if value == "missing":
+            return pd.NA
+        if value == "none":
+            return None
+        if value.startswith("i"):
+            return int(value[1:])
+        if value.startswith("f"):
+            return float.fromhex(value[1:])
+        raise ValueError("Invalid mixed numeric value in session.")
+
+    for name in manifest.get("mixed_numbers_v1", []):
+        frame[name] = pd.Series([parse(v) for v in frame[name]], index=frame.index, dtype=object)
+
+
 def save_session_bundle(
     filepath: str,
     interp: Any,
@@ -175,6 +209,9 @@ def save_session_bundle(
         "models_stored": len(interp.estimates.store) if hasattr(interp, "estimates") else 0
     }
     
+    storage, mixed_columns = _encode_mixed_numbers(interp.dataset.df)
+    if mixed_columns:
+        manifest["mixed_numbers_v1"] = mixed_columns
     if console_ranges is not None:
         manifest["console_ranges_v1"] = console_ranges
 
@@ -190,11 +227,11 @@ def save_session_bundle(
             if HAVE_PYARROW:
                 buf = io.BytesIO()
                 # Rows without variables need a physical index for Parquet to count them.
-                interp.dataset.df.to_parquet(buf, engine="pyarrow", index=True if not n_cols else None)
+                storage.to_parquet(buf, engine="pyarrow", index=True if not n_cols else None)
                 zf.writestr("data.parquet", buf.getvalue())
             else:
                 csv_buf = io.StringIO()
-                interp.dataset.df.to_csv(csv_buf, index=False, float_format="%.17g")
+                storage.to_csv(csv_buf, index=False, float_format="%.17g")
                 zf.writestr("data.csv", csv_buf.getvalue())
             
         # Write variable and value labels
@@ -325,6 +362,7 @@ def load_session_bundle(filepath: str, interp: Any) -> Dict[str, Any]:
                                 df[col] = df[col].astype("category")
                 except Exception:
                     pass
+            _restore_mixed_numbers(df, restored["manifest"])
             interp.dataset.load_dataframe(df)
         elif "data.csv" in namelist:
             raw_csv = zf.read("data.csv").decode("utf-8")
@@ -362,6 +400,7 @@ def load_session_bundle(filepath: str, interp: Any) -> Dict[str, Any]:
                             df[col] = df[col].astype(dt_str if dt_str in ("float32", "float64", "Float32", "Float64") else "float64")
                     except Exception:
                         pass
+            _restore_mixed_numbers(df, restored["manifest"])
             interp.dataset.load_dataframe(df)
         elif "data.json" in namelist:
             # Backward-compatibility fallback for legacy v1 archives

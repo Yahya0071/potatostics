@@ -70,21 +70,26 @@ def compute_hettest(model_result, df):
     if resid is None or y_pred is None:
         raise ValueError("Residuals and fitted values are required for hettest.")
         
-    n = len(resid)
-    sigma2 = np.mean(resid ** 2)
-    u = (resid ** 2) / (sigma2 + 1e-15)
-    
-    # Regress u on y_pred and constant
-    Z = np.column_stack([y_pred, np.ones(n)])
-    try:
-        ZtZ = Z.T @ Z
-        gamma = np.linalg.inv(ZtZ) @ (Z.T @ u)
-        u_pred = Z @ gamma
-        ss_reg = np.sum((u_pred - np.mean(u)) ** 2)
-        lm_stat = float(0.5 * ss_reg)
-        p_val = float(stats.chi2.sf(lm_stat, 1))
-    except Exception as e:
-        raise ValueError(f"Hettest computation error: {e}")
+    resid = np.asarray(resid, dtype=float)
+    y_pred = np.asarray(y_pred, dtype=float)
+    if (resid.ndim != 1 or resid.shape != y_pred.shape or not resid.size
+            or not np.isfinite(resid).all() or not np.isfinite(y_pred).all()):
+        raise ValueError("Hettest requires finite residuals and fitted values on the same sample.")
+    scale = np.max(np.abs(resid))
+    if scale == 0:
+        raise ValueError("Hettest requires positive residual mean square.")
+    if np.all(y_pred == y_pred[0]):
+        raise ValueError("Hettest requires variation in fitted values.")
+
+    # Scale before squaring. The classical BP statistic is half the explained
+    # sum of squares from projecting normalized squares on fitted values and a constant.
+    squares = (resid / scale) ** 2
+    u = squares / squares.mean()
+    z = y_pred / np.max(np.abs(y_pred))
+    z -= z.mean()
+    score = np.dot(z, u - u.mean())
+    lm_stat = float(0.5 * score ** 2 / np.dot(z, z))
+    p_val = float(stats.chi2.sf(lm_stat, 1))
         
     return {
         'chi2': lm_stat,
