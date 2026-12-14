@@ -216,12 +216,12 @@ def main():
             assert win.worker is None or not win.worker.isRunning(), "Worker active after recovery"
 
             # 7. Clean shutdown
-            win.close()
+            assert win.close(), "Window refused to close after GUI smoke test"
             win.deleteLater()
             app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
             QtWidgets.QApplication.processEvents()
             print("GUI_SMOKE_TEST_PASSED", flush=True)
-            os._exit(0)
+            return
         except Exception as exc:
             import traceback
             traceback.print_exc()

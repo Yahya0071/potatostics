@@ -14,6 +14,12 @@ def qapp_session():
     if app is None:
         app = QtWidgets.QApplication(["--platform", "offscreen"])
     yield app
+    # closeAllWindows() skips hidden windows and close() alone only hides them.
+    # Release their QObject trees while Qt is still alive. Respect closeEvent
+    # refusals, in particular a window with a worker still shutting down.
+    for window in app.topLevelWidgets():
+        if isinstance(window, QtWidgets.QMainWindow) and window.close():
+            window.deleteLater()
     app.closeAllWindows()
     app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     app.processEvents()

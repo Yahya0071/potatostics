@@ -279,14 +279,6 @@ class VirtualPandasModel(QtCore.QAbstractTableModel):
     def set_readonly(self, readonly: bool):
         self._is_readonly = bool(readonly)
 
-    @property
-    def _df(self):
-        if self.dataset.df is None:
-            return None
-        if self._row_map is not None:
-            return self.dataset.df.iloc[self._row_map]
-        return self.dataset.df
-
     def _refresh_column_cache(self):
         df = self.dataset.df
         if df is None or df.empty:

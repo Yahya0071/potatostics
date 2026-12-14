@@ -117,6 +117,14 @@ Potatostics features a multi-pane desktop shell built with **PySide6 (Qt6)**:
 
 ## 4. Data Management & Everyday Wrangling
 
+### Sharing saved sessions
+
+Use `session save "study.potproj"` and `session load "study.potproj"` to save and reopen a workspace.
+Ordinary datasets still use version 2. When a column needs special storage to preserve
+integer precision alongside decimals or missing values, Potatostics saves a version 3
+session. Older readers reject these files. Open them in a version 3 capable build.
+This build can also read earlier version 2 sessions containing encoded numbers.
+
 ### Loading & Saving Data
 ```	ext
 // Load binary dataset files (.dta) or CSV files

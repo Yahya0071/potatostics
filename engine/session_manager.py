@@ -14,9 +14,14 @@ import tempfile
 import zipfile
 import datetime
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Dict, Any, List, Optional
 import numpy as np
 import pandas as pd
+
+from engine.dataset import Dataset
+from engine.estimates import EstimatesStore
+from engine.macros import MacroManager
 
 try:
     import pyarrow  # noqa: F401
@@ -25,12 +30,12 @@ except ImportError:
     HAVE_PYARROW = False
 
 # Security whitelist & thresholds
+MIXED_MEMBERS = {"data.mixed-v3.parquet", "data.mixed-v3.csv"}
+DATA_MEMBERS = {"data.parquet", "data.csv", "data.json"} | MIXED_MEMBERS
 ALLOWED_MEMBERS = {
     "manifest.json",
-    "data.parquet",
-    "data.csv",
+    *DATA_MEMBERS,
     "dtypes.json",
-    "data.json",
     "labels.json",
     "estimates.json",
     "macros.json",
@@ -151,6 +156,8 @@ def _encode_mixed_numbers(frame):
 
 def _restore_mixed_numbers(frame, manifest):
     def parse(value):
+        if not isinstance(value, str):
+            raise ValueError("Invalid mixed numeric value in session.")
         if value == "missing":
             return pd.NA
         if value == "none":
@@ -162,6 +169,8 @@ def _restore_mixed_numbers(frame, manifest):
         raise ValueError("Invalid mixed numeric value in session.")
 
     for name in manifest.get("mixed_numbers_v1", []):
+        if name not in frame:
+            raise ValueError("Session is missing a declared mixed numeric column.")
         frame[name] = pd.Series([parse(v) for v in frame[name]], index=frame.index, dtype=object)
 
 
@@ -210,8 +219,13 @@ def save_session_bundle(
     }
     
     storage, mixed_columns = _encode_mixed_numbers(interp.dataset.df)
+    data_member = "data." + manifest["storage_format"]
     if mixed_columns:
+        # Pre-decoder readers ignore version but reject unknown member names
+        # before loading the dataset. Never expose encoded cells as plain data.
+        manifest["version"] = 3
         manifest["mixed_numbers_v1"] = mixed_columns
+        data_member = "data.mixed-v3." + manifest["storage_format"]
     if console_ranges is not None:
         manifest["console_ranges_v1"] = console_ranges
 
@@ -228,11 +242,11 @@ def save_session_bundle(
                 buf = io.BytesIO()
                 # Rows without variables need a physical index for Parquet to count them.
                 storage.to_parquet(buf, engine="pyarrow", index=True if not n_cols else None)
-                zf.writestr("data.parquet", buf.getvalue())
+                zf.writestr(data_member, buf.getvalue())
             else:
                 csv_buf = io.StringIO()
                 storage.to_csv(csv_buf, index=False, float_format="%.17g")
-                zf.writestr("data.csv", csv_buf.getvalue())
+                zf.writestr(data_member, csv_buf.getvalue())
             
         # Write variable and value labels
         labels = {
@@ -298,6 +312,29 @@ def load_session_bundle(filepath: str, interp: Any) -> Dict[str, Any]:
     Returns:
         Dictionary containing restored 'console_text', 'history_records', and 'manifest'.
     """
+    # Decode into detached state. A corrupt late member must not replace the
+    # active dataset or clear the estimates, macros and return registers.
+    macros = MacroManager()
+    staged = SimpleNamespace(dataset=Dataset(), estimates=EstimatesStore(),
+                             macro_mgr=macros, registers=macros.registers)
+    restored = _read_session_bundle(filepath, staged)
+
+    # Preserve object identities held by the grid, interpreter and script runner.
+    vars(interp.dataset).update(vars(staged.dataset))
+    interp.panelvar, interp.timevar = staged.panelvar, staged.timevar
+    if hasattr(interp, "estimates"):
+        vars(interp.estimates).update(vars(staged.estimates))
+    if hasattr(interp, "registers"):
+        vars(interp.registers).update(vars(staged.registers))
+    if hasattr(interp, "macro_mgr"):
+        interp.macro_mgr.globals.clear()
+        interp.macro_mgr.globals.update(macros.globals)
+        interp.macro_mgr.locals.clear()
+        interp.macro_mgr.locals.update(macros.locals)
+    return restored
+
+
+def _read_session_bundle(filepath, interp):
     clean_path = str(filepath).strip().strip('"\'')
     if not os.path.exists(clean_path):
         raise FileNotFoundError(f"Session archive '{clean_path}' not found.")
@@ -344,14 +381,32 @@ def load_session_bundle(filepath: str, interp: Any) -> Dict[str, Any]:
             raise ValueError(f"Invalid session archive: total uncompressed size exceeds limit ({total_uncompressed} bytes).")
 
         namelist = zf.namelist()
+        if len(set(namelist)) != len(namelist):
+            raise ValueError("Invalid session archive: duplicate members.")
         
         # 1. Manifest
         if "manifest.json" in namelist:
             restored["manifest"] = _safe_json_load(zf, "manifest.json")
+        manifest = restored["manifest"]
+        if not isinstance(manifest, dict) or manifest.get("version", 1) not in (1, 2, 3):
+            raise ValueError("Unsupported session format. Try a newer version of Potatostics.")
+        payloads = DATA_MEMBERS.intersection(namelist)
+        if len(payloads) > 1:
+            raise ValueError("Invalid session archive: multiple datasets.")
+        data_member = next(iter(payloads), "")
+        mixed = manifest.get("mixed_numbers_v1", [])
+        if (not isinstance(mixed, list) or not all(isinstance(c, str) for c in mixed)
+                or len(mixed) != len(set(mixed))):
+            raise ValueError("Invalid mixed numeric column list.")
+        if manifest.get("version") == 3:
+            if data_member not in MIXED_MEMBERS or not mixed:
+                raise ValueError("Missing version 3 mixed numeric data or column list.")
+        elif data_member in MIXED_MEMBERS:
+            raise ValueError("Mixed numeric payload requires a version 3 manifest.")
             
         # 2. Dataset Restoration
-        if "data.parquet" in namelist:
-            raw_bytes = zf.read("data.parquet")
+        if data_member.endswith(".parquet"):
+            raw_bytes = zf.read(data_member)
             df = pd.read_parquet(io.BytesIO(raw_bytes), engine="pyarrow")
             if "dtypes.json" in namelist:
                 try:
@@ -364,8 +419,8 @@ def load_session_bundle(filepath: str, interp: Any) -> Dict[str, Any]:
                     pass
             _restore_mixed_numbers(df, restored["manifest"])
             interp.dataset.load_dataframe(df)
-        elif "data.csv" in namelist:
-            raw_csv = zf.read("data.csv").decode("utf-8")
+        elif data_member.endswith(".csv"):
+            raw_csv = zf.read(data_member).decode("utf-8")
             dtypes_map = {}
             if "dtypes.json" in namelist:
                 try:

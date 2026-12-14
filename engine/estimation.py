@@ -441,6 +441,8 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
     Supports vce: 'mle', 'robust', 'cluster'.
     """
     vce = vce.lower() if vce else 'mle'
+    if len(set(indepvars)) != len(indepvars) or depvar in indepvars:
+        raise ValueError("Logit does not allow duplicate variables.")
     needed_cols = [depvar] + indepvars
     if vce == 'cluster' and cluster_var and cluster_var not in needed_cols:
         needed_cols.append(cluster_var)
@@ -470,7 +472,18 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
         raise ValueError(f"Dependent variable '{depvar}' has no variation (all values are {unique_vals[0]}).")
         
     X_raw = data[indepvars].to_numpy(dtype=float) if k > 0 else np.empty((n, 0))
-    X = np.column_stack([X_raw, np.ones(n)])
+    design = np.column_stack([X_raw, np.ones(n)])
+    # Newton steps, score norms and separation checks must not depend on
+    # predictor units. Leave the intercept unchanged and preserve the raw design.
+    # Midrange avoids summing large offsets. The intercept absorbs translations.
+    center = 0.5 * X_raw.min(axis=0) + 0.5 * X_raw.max(axis=0)
+    X = design.copy()
+    X[:, :k] -= center
+    units = np.max(np.abs(X), axis=0)
+    units[units == 0] = 1.0
+    X /= units
+    if np.linalg.matrix_rank(X) < k + 1:
+        raise ValueError("Logit predictors are collinear with each other or the intercept.")
     names = indepvars + ['_cons']
     
     # Null model log-likelihood
@@ -528,6 +541,12 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
                 step = np.linalg.pinv(-H) @ grad
                 warnings_list.append("Hessian matrix is singular.")
 
+            # Near the optimum the next likelihood increment can round to
+            # zero. Check stationarity before trying a sub-resolution step.
+            if grad_norm < tol and np.max(np.abs(step)) < min(tol, np.sqrt(np.finfo(float).eps)):
+                converged = True
+                status = "Convergence achieved (scaled score and Newton correction within tolerance)"
+                break
             dir_deriv = float(np.dot(grad, step))
             if dir_deriv <= 0:
                 step = grad / (grad_norm + 1e-12)
@@ -539,6 +558,16 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
             for _ in range(10):
                 beta_trial = beta + alpha * step
                 trial_ll = _compute_logit_ll(beta_trial)
+                # For tiny steps subtracting rounded totals can reverse the
+                # direction of improvement. Compute the likelihood ratio
+                # directly, using the same predictor bounds as the objective.
+                if alpha * dir_deriv < np.finfo(float).eps * abs(current_ll) and np.max(np.abs(eta)) < 35:
+                    delta = np.clip(X @ (alpha * step), -35.0 - eta, 35.0 - eta)
+                    gain = float(np.sum(y * delta - np.log1p(p * np.expm1(delta))))
+                    if gain < 1e-4 * alpha * dir_deriv:
+                        alpha *= 0.5
+                        continue
+                    trial_ll = current_ll + gain
                 if np.isfinite(trial_ll) and trial_ll >= current_ll + 1e-4 * alpha * dir_deriv:
                     beta = beta_trial
                     current_ll = trial_ll
@@ -561,9 +590,9 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
             grad = X.T @ (y - p)
             grad_norm = float(np.linalg.norm(grad))
 
-            if step_norm < tol or grad_norm < tol:
+            if step_norm < tol and grad_norm < tol:
                 converged = True
-                status = "Convergence achieved (gradient and step within tolerance)"
+                status = "Convergence achieved (scaled gradient and step within tolerance)"
                 break
 
     if not converged and not any("separation" in w.lower() for w in warnings_list):
@@ -603,6 +632,11 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
     else:
         raise ValueError(f"Unsupported vce '{vce}' for logit. Allowed: 'mle', 'robust', 'cluster'.")
 
+    # Return coefficients and the full covariance in the original units.
+    transform = np.diag(1.0 / units)
+    transform[-1, :k] = -center / units[:k]
+    beta = transform @ beta
+    vcov = transform @ vcov @ transform.T
     se = np.sqrt(np.maximum(0, np.diag(vcov)))
     z_stat = np.where(se > 0, beta / se, 0.0)
     p_val = 2.0 * stats.norm.sf(np.abs(z_stat))
@@ -665,7 +699,7 @@ def compute_logit(df, depvar, indepvars, odds_ratio=False, max_iter=35, tol=1e-6
         'vcov': vcov,
         'var_names': names,
         'data_index': data.index,
-        'fitted_design': X,
+        'fitted_design': design,
         'p_pred': p,
         'odds_ratio': odds_ratio,
         'converged': converged,

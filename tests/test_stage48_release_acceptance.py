@@ -206,10 +206,17 @@ class TestStage48ReleaseAcceptance(unittest.TestCase):
     @unittest.skipUnless(HAS_PYSIDE6, "PySide6 not installed in current environment")
     def test_11_live_gui_smoke_test_in_main(self):
         """Verifies that python main.py --gui-smoke executes offscreen, runs command, and exits 0."""
-        cmd = [sys.executable, str(self.root_path / "main.py"), "--gui-smoke"]
+        # A forced exit can return zero while bypassing interpreter/Qt teardown.
+        probe = (
+            "import atexit, runpy; "
+            "atexit.register(print, 'NORMAL_PYTHON_SHUTDOWN'); "
+            "runpy.run_path('main.py', run_name='__main__')"
+        )
+        cmd = [sys.executable, "-c", probe, "--gui-smoke"]
         res = subprocess.run(cmd, cwd=str(self.root_path), capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, f"GUI smoke test failed: {res.stderr}\n{res.stdout}")
         self.assertIn("GUI_SMOKE_TEST_PASSED", res.stdout)
+        self.assertIn("NORMAL_PYTHON_SHUTDOWN", res.stdout)
 
     # =========================================================================
     # Phase 4: Production Release Policy Function (evaluate_release_readiness)
